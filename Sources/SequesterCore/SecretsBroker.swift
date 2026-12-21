@@ -307,7 +307,7 @@ public struct SecretsBroker: Sendable {
     }
 
     private static let authenticationFailure = SecretsResponse.failure(
-        .authFailed, "Authentication failed or was cancelled."
+        .authFailed, "Authentication failed or was canceled."
     )
 
     static func creationFailure(_ error: Error) -> SecretsResponse {
@@ -360,7 +360,7 @@ public struct SecretsBroker: Sendable {
         "read secrets profile \"\(metadata.name)\", requested by \(session.requesterLabel)"
     }
 
-    /// Cancelled Touch ID, a locked screen, and a corrupt blob all surface
+    /// Canceled Touch ID, a locked screen, and a corrupt blob all surface
     /// as decrypt errors; cipher and decoding failures are internal, the
     /// rest are authentication.
     private func decryptFailure(_ error: Error, profile: String) -> SecretsResponse {
