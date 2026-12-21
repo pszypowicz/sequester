@@ -38,6 +38,16 @@ public final class AgentSession: @unchecked Sendable {
     }
 }
 
+/// Classifies how the user took part in a signature.
+enum SigningInteraction {
+    /// True when the signature happened with no user interaction at all:
+    /// no app dialog, and on a Touch ID key, a reused tap in place of a
+    /// fresh Enclave prompt.
+    static func silent(dialogShown: Bool, authRequired: Bool, reusedAuthorization: Bool) -> Bool {
+        !dialogShown && (!authRequired || reusedAuthorization)
+    }
+}
+
 /// The facts of a signature request presented for confirmation.
 public struct ApprovalRequest: Sendable {
     public let keyName: String
@@ -187,22 +197,18 @@ public struct Agent: Sendable {
             decision = .ask
         }
 
-        // Bump an already-listed destination, but only add a new one when
-        // the request was not denied, so a denied probe (a locked key, a
-        // blocked forwarded path) cannot grow the destinations list; the
-        // refusal lives in the log instead.
-        var firstUse = false
-        if !bindingChain.isEmpty {
-            let observation = EnclaveKeyStore.recordObservation(name: key.name, hops: bindingChain, createIfNew: decision != .deny)
-            firstUse = observation == .added
-            if observation == .skipped, let destination = bindingChain.last {
-                Log.agent.log("Refused signature for \(destination.fingerprint, privacy: .public) with \(key.name, privacy: .public); denied by policy, not added to destinations")
-            }
-        }
+        // The destinations list grows only after a signature succeeds, so a
+        // refused or canceled probe cannot add to it. The refusal lives in
+        // the log instead.
+        let known = key.destinations.contains { $0.hops == bindingChain }
         Log.agent.log("Sign request: key \(key.name, privacy: .public), requester \(session.provenance.displayName, privacy: .public) (pid \(session.provenance.pid, privacy: .public)), trust \(String(describing: session.provenance.trust), privacy: .public), app \(String(describing: appStanding), privacy: .public), chain \(DestinationRecord.bindingChainID(bindingChain), privacy: .public), decision \(String(describing: decision), privacy: .public)")
 
+        var dialogShown = false
         switch decision {
         case .deny:
+            if !known, let destination = bindingChain.last {
+                Log.agent.log("Refused signature for \(destination.fingerprint, privacy: .public) with \(key.name, privacy: .public); denied by policy, not added to destinations")
+            }
             if let reason = outcome.denialReason {
                 notifier?.denied(keyName: key.name, authRequired: key.authRequired,
                                  requester: session.provenance.displayName,
@@ -219,6 +225,7 @@ public struct Agent: Sendable {
             // the app is authorized they go straight to the Enclave prompt,
             // which carries the request context in its reason string.
             if !key.authRequired || appStanding == .unknown {
+                dialogShown = true
                 let approval = await approver.approve(ApprovalRequest(
                     keyName: key.name,
                     provenance: session.provenance,
@@ -236,7 +243,7 @@ public struct Agent: Sendable {
                 if approval.remember, !bindingChain.isEmpty {
                     EnclaveKeyStore.setDestinationState(
                         name: key.name,
-                        id: DestinationRecord.bindingChainID(bindingChain),
+                        hops: bindingChain,
                         state: approval.allowed ? .approved : .blocked
                     )
                 }
@@ -257,7 +264,12 @@ public struct Agent: Sendable {
             )
             let raw = signed.signature
             Log.agent.log("Signed with \(key.name, privacy: .public) for \(session.provenance.displayName, privacy: .public)")
-            let silent = decision == .allow && (!key.authRequired || signed.reusedAuthorization)
+            if !bindingChain.isEmpty {
+                EnclaveKeyStore.recordObservation(name: key.name, hops: bindingChain, createIfNew: true)
+            }
+            let firstUse = !bindingChain.isEmpty && !known
+            let silent = SigningInteraction.silent(dialogShown: dialogShown, authRequired: key.authRequired,
+                                                   reusedAuthorization: signed.reusedAuthorization)
             notifier?.signed(keyName: key.name, authRequired: key.authRequired,
                              bindingChain: bindingChain, silent: silent,
                              reusedAuthorization: signed.reusedAuthorization,

@@ -203,33 +203,33 @@ public enum EnclaveKeyStore {
         return metadata
     }
 
-    /// Updates the usage log for an observed binding chain: bumps counters for a
-    /// path that is already listed, and adds a neutral record for a new one
-    /// only when `createIfNew` is set. A denied request for an unknown
-    /// destination passes `createIfNew: false`, so a locked key or a probe
-    /// cannot grow the destinations list. Best effort, the signing flow must
-    /// not fail on bookkeeping.
+    /// Updates the usage log after a signature for a binding chain: bumps
+    /// counters for a path that is already listed, and adds a neutral
+    /// record for a new one only when `createIfNew` is set. The agent calls
+    /// this only once a signature succeeded, so a refused or failed request
+    /// cannot grow the destinations list. Best effort, the signing flow
+    /// must not fail on bookkeeping.
     @discardableResult
     public static func recordObservation(name: String, hops: [BindingHop], createIfNew: Bool) -> DestinationObservation {
         guard !hops.isEmpty else { return .skipped }
         var observation = DestinationObservation.skipped
         _ = try? KeyStorage.mutate(name: name) { m in
-            let now = Date()
-            if let index = m.destinations.firstIndex(where: { $0.hops == hops }) {
-                m.destinations[index].lastUsed = now
-                m.destinations[index].count += 1
-                observation = .updated
-            } else if createIfNew {
-                m.destinations.append(DestinationRecord(
-                    hops: hops, state: .neutral, firstSeen: now, lastUsed: now, count: 1
-                ))
-                observation = .added
-            } else {
-                return false
-            }
+            guard createIfNew || m.destinations.contains(where: { $0.hops == hops }) else { return false }
+            observation = m.recordSignature(hops: hops, at: Date())
             return true
         }
         return observation
+    }
+
+    /// Sets the standing chosen for a binding chain from an approval
+    /// dialog, adding the chain when it is not listed yet.
+    public static func setDestinationState(name: String, hops: [BindingHop], state: DestinationState) {
+        guard !hops.isEmpty else { return }
+        _ = try? KeyStorage.mutate(name: name) { m in
+            m.setStanding(state, forChain: hops, at: Date())
+            return true
+        }
+        Log.store.log("Set destination \(DestinationRecord.bindingChainID(hops), privacy: .public) of \(name, privacy: .public) to \(state.rawValue, privacy: .public)")
     }
 
     public static func setDestinationState(name: String, id: String, state: DestinationState) {

@@ -60,7 +60,7 @@ public enum DestinationObservation: Equatable, Sendable {
     /// this is the key's first use of that destination.
     case added
     /// Nothing was recorded: the chain was unlisted and `createIfNew` was
-    /// not set, as for a request policy denied.
+    /// not set.
     case skipped
 }
 
@@ -157,6 +157,29 @@ public struct KeyMetadata: Codable, Hashable, Sendable, Identifiable {
         self.notifications = notifications
         self.publicKey = publicKey
         self.createdAt = createdAt
+    }
+
+    /// Records a signature made for this chain: bumps the chain's counter
+    /// and timestamp when it is listed, or adds it as a neutral record.
+    @discardableResult
+    mutating func recordSignature(hops: [BindingHop], at now: Date) -> DestinationObservation {
+        if let index = destinations.firstIndex(where: { $0.hops == hops }) {
+            destinations[index].lastUsed = now
+            destinations[index].count += 1
+            return .updated
+        }
+        destinations.append(DestinationRecord(hops: hops, state: .neutral, firstSeen: now, lastUsed: now, count: 1))
+        return .added
+    }
+
+    /// Sets the standing chosen for this chain. A chain that is not listed
+    /// yet is added with no recorded use.
+    mutating func setStanding(_ state: DestinationState, forChain hops: [BindingHop], at now: Date) {
+        if let index = destinations.firstIndex(where: { $0.hops == hops }) {
+            destinations[index].state = state
+        } else {
+            destinations.append(DestinationRecord(hops: hops, state: state, firstSeen: now, lastUsed: now, count: 0))
+        }
     }
 
     /// Drops every branch rule that no remaining destination sits under.
