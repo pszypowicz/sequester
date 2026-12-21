@@ -9,7 +9,9 @@ import Security
 /// distinguishes a genuine hop from one an intermediate host fabricated.
 ///
 /// Supports the host key types that appear in practice: Ed25519, ECDSA
-/// (nistp256/384/521), and RSA. An unrecognized type fails closed.
+/// (nistp256/384/521), and RSA. An unrecognized type, a signature type
+/// that does not belong to the key, and a blob with trailing bytes all
+/// fail closed.
 public enum HostKeyVerifier {
 
     public static func verify(hostKey: Data, signature: Data, over message: Data) -> Bool {
@@ -17,23 +19,26 @@ public enum HostKeyVerifier {
         guard let keyType = try? keyReader.readUTF8String() else { return false }
         var sigReader = SSHWireReader(signature)
         guard let sigType = try? sigReader.readUTF8String(),
-              let sigData = try? sigReader.readString() else { return false }
+              let sigData = try? sigReader.readString(),
+              sigReader.isAtEnd else { return false }
 
         switch keyType {
         case "ssh-ed25519":
             guard sigType == "ssh-ed25519",
-                  let pub = try? keyReader.readString(),
+                  let pub = try? keyReader.readString(), keyReader.isAtEnd,
                   let key = try? Curve25519.Signing.PublicKey(rawRepresentation: pub) else {
                 return false
             }
             return key.isValidSignature(sigData, for: message)
 
-        case "ecdsa-sha2-nistp256":
-            return verifyECDSA(.p256, keyReader: &keyReader, sigData: sigData, message: message)
-        case "ecdsa-sha2-nistp384":
-            return verifyECDSA(.p384, keyReader: &keyReader, sigData: sigData, message: message)
-        case "ecdsa-sha2-nistp521":
-            return verifyECDSA(.p521, keyReader: &keyReader, sigData: sigData, message: message)
+        case "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521":
+            guard sigType == keyType else { return false }
+            let curve: Curve = switch keyType {
+            case "ecdsa-sha2-nistp256": .p256
+            case "ecdsa-sha2-nistp384": .p384
+            default: .p521
+            }
+            return verifyECDSA(curve, keyReader: &keyReader, sigData: sigData, message: message)
 
         case "ssh-rsa":
             // An RSA host key's blob type is always "ssh-rsa"; the hash
@@ -45,14 +50,25 @@ public enum HostKeyVerifier {
         }
     }
 
-    private enum Curve { case p256, p384, p521 }
+    private enum Curve {
+        case p256, p384, p521
+
+        var identifier: String {
+            switch self {
+            case .p256: "nistp256"
+            case .p384: "nistp384"
+            case .p521: "nistp521"
+            }
+        }
+    }
 
     private static func verifyECDSA(_ curve: Curve, keyReader: inout SSHWireReader,
                                     sigData: Data, message: Data) -> Bool {
-        guard let _ = try? keyReader.readString(),   // curve identifier
-              let q = try? keyReader.readString() else { return false }
+        guard let identifier = try? keyReader.readUTF8String(), identifier == curve.identifier,
+              let q = try? keyReader.readString(), keyReader.isAtEnd else { return false }
         var sr = SSHWireReader(sigData)
-        guard let rRaw = try? sr.readString(), let sRaw = try? sr.readString() else { return false }
+        guard let rRaw = try? sr.readString(), let sRaw = try? sr.readString(),
+              sr.isAtEnd else { return false }
 
         switch curve {
         case .p256:
@@ -75,7 +91,15 @@ public enum HostKeyVerifier {
 
     private static func verifyRSA(sigType: String, keyReader: inout SSHWireReader,
                                   sigData: Data, message: Data) -> Bool {
-        guard let e = try? keyReader.readString(), let n = try? keyReader.readString() else { return false }
+        let algorithm: SecKeyAlgorithm
+        switch sigType {
+        case "rsa-sha2-256": algorithm = .rsaSignatureMessagePKCS1v15SHA256
+        case "rsa-sha2-512": algorithm = .rsaSignatureMessagePKCS1v15SHA512
+        case "ssh-rsa": algorithm = .rsaSignatureMessagePKCS1v15SHA1
+        default: return false
+        }
+        guard let e = try? keyReader.readString(), let n = try? keyReader.readString(),
+              keyReader.isAtEnd else { return false }
         var der = Data([0x30])
         let body = derInteger(n) + derInteger(e)
         der.append(derLength(body.count))
@@ -88,11 +112,6 @@ public enum HostKeyVerifier {
         var error: Unmanaged<CFError>?
         guard let key = SecKeyCreateWithData(der as CFData, attributes as CFDictionary, &error) else {
             return false
-        }
-        let algorithm: SecKeyAlgorithm = switch sigType {
-        case "rsa-sha2-256": .rsaSignatureMessagePKCS1v15SHA256
-        case "rsa-sha2-512": .rsaSignatureMessagePKCS1v15SHA512
-        default: .rsaSignatureMessagePKCS1v15SHA1
         }
         return SecKeyVerifySignature(key, algorithm, message as CFData, sigData as CFData, &error)
     }

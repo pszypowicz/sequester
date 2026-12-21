@@ -584,4 +584,82 @@ import CryptoKit
 
         #expect(!HostKeyVerifier.verify(hostKey: hostKey, signature: sigBlob, over: message))
     }
+
+    private func p256Binding(curve: String = "nistp256", sigType: String = "ecdsa-sha2-nistp256",
+                             message: Data) throws -> (hostKey: Data, signature: Data) {
+        let key = P256.Signing.PrivateKey()
+        let raw = try key.signature(for: message).rawRepresentation
+        var hostKey = SSHWire.lengthPrefixed("ecdsa-sha2-nistp256")
+        hostKey.append(SSHWire.lengthPrefixed(curve))
+        hostKey.append(SSHWire.lengthPrefixed(key.publicKey.x963Representation))
+        var inner = SSHWire.lengthPrefixed(SSHWire.mpint(fixedWidthPositive: Data(raw.prefix(32))))
+        inner.append(SSHWire.lengthPrefixed(SSHWire.mpint(fixedWidthPositive: Data(raw.suffix(32)))))
+        var sigBlob = SSHWire.lengthPrefixed(sigType)
+        sigBlob.append(SSHWire.lengthPrefixed(inner))
+        return (hostKey, sigBlob)
+    }
+
+    @Test func ecdsaSignatureTypeMustMatchTheKey() throws {
+        let message = Data("session".utf8)
+        let binding = try p256Binding(sigType: "ecdsa-sha2-nistp384", message: message)
+        #expect(!HostKeyVerifier.verify(hostKey: binding.hostKey, signature: binding.signature, over: message))
+    }
+
+    @Test func ecdsaCurveIdentifierMustMatchTheKey() throws {
+        let message = Data("session".utf8)
+        let binding = try p256Binding(curve: "nistp384", message: message)
+        #expect(!HostKeyVerifier.verify(hostKey: binding.hostKey, signature: binding.signature, over: message))
+    }
+
+    @Test func trailingBytesAreRejected() throws {
+        let message = Data("session".utf8)
+        let binding = try p256Binding(message: message)
+        #expect(HostKeyVerifier.verify(hostKey: binding.hostKey, signature: binding.signature, over: message))
+        #expect(!HostKeyVerifier.verify(hostKey: binding.hostKey + Data([0]), signature: binding.signature, over: message))
+        #expect(!HostKeyVerifier.verify(hostKey: binding.hostKey, signature: binding.signature + Data([0]), over: message))
+    }
+
+    /// Converts a Security RSA public key (PKCS#1 DER) into an ssh-rsa blob.
+    private func rsaHostKey(_ publicKey: SecKey) throws -> Data {
+        let der = try #require(SecKeyCopyExternalRepresentation(publicKey, nil)) as Data
+        var bytes = ArraySlice([UInt8](der))
+        func length() -> Int {
+            let first = bytes.removeFirst()
+            guard first & 0x80 != 0 else { return Int(first) }
+            var value = 0
+            for _ in 0..<Int(first & 0x7f) { value = value << 8 | Int(bytes.removeFirst()) }
+            return value
+        }
+        func integer() -> Data {
+            _ = bytes.removeFirst()
+            let count = length()
+            defer { bytes.removeFirst(count) }
+            return Data(bytes.prefix(count))
+        }
+        _ = bytes.removeFirst()
+        _ = length()
+        let n = integer()
+        let e = integer()
+        var blob = SSHWire.lengthPrefixed("ssh-rsa")
+        blob.append(SSHWire.lengthPrefixed(e))
+        blob.append(SSHWire.lengthPrefixed(n))
+        return blob
+    }
+
+    @Test func rsaAcceptsKnownSignatureTypesOnly() throws {
+        let attributes: [CFString: Any] = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2048]
+        let privateKey = try #require(SecKeyCreateRandomKey(attributes as CFDictionary, nil))
+        let hostKey = try rsaHostKey(try #require(SecKeyCopyPublicKey(privateKey)))
+        let message = Data("session".utf8)
+        let signature = try #require(SecKeyCreateSignature(
+            privateKey, .rsaSignatureMessagePKCS1v15SHA1, message as CFData, nil)) as Data
+        func blob(_ type: String) -> Data {
+            var sigBlob = SSHWire.lengthPrefixed(type)
+            sigBlob.append(SSHWire.lengthPrefixed(signature))
+            return sigBlob
+        }
+        #expect(HostKeyVerifier.verify(hostKey: hostKey, signature: blob("ssh-rsa"), over: message))
+        // An unknown type must not fall back to SHA-1.
+        #expect(!HostKeyVerifier.verify(hostKey: hostKey, signature: blob("rsa-sha2-999"), over: message))
+    }
 }
