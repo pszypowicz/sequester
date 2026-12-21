@@ -74,3 +74,60 @@ import Foundation
         #expect(key.destinations.first?.count == 1)
     }
 }
+
+/// A signature counts as bound to its destination only when the signed
+/// data carries the session identifier of a binding made for
+/// authentication.
+@Suite struct DestinationBindingTests {
+
+    private func binding(_ sessionID: Data, forwarding: Bool) -> SessionBinding {
+        SessionBinding(hostKeyAlgorithm: "ssh-ed25519", hostKeyFingerprint: "SHA256:h",
+                       isForwarding: forwarding, sessionID: sessionID)
+    }
+
+    private func userauth(_ sessionID: Data) -> Data {
+        SSHWire.lengthPrefixed(sessionID) + Data([50])
+    }
+
+    @Test func matchingAuthenticationBindingIsBound() {
+        let sid = Data(repeating: 1, count: 32)
+        #expect(Agent.isDestinationBound(bindings: [binding(sid, forwarding: false)], dataToSign: userauth(sid)))
+    }
+
+    @Test func aChainEndingOnAForwardingHopIsNotBound() {
+        let sid = Data(repeating: 2, count: 32)
+        #expect(!Agent.isDestinationBound(bindings: [binding(sid, forwarding: true)], dataToSign: userauth(sid)))
+    }
+
+    @Test func anotherSessionIsNotBound() {
+        #expect(!Agent.isDestinationBound(bindings: [binding(Data(repeating: 3, count: 32), forwarding: false)],
+                                          dataToSign: userauth(Data(repeating: 4, count: 32))))
+    }
+}
+
+/// First use is decided where the record is written, so two concurrent
+/// signatures cannot both claim it, and a chain remembered from a dialog
+/// still announces its first signature.
+@Suite struct FirstUseTests {
+
+    private let github = BindingHop(fingerprint: "SHA256:gh", algorithm: "ssh-ed25519", forwarding: false)
+    private let now = Date(timeIntervalSince1970: 1_000)
+
+    private func makeKey(locked: Bool = false) -> KeyMetadata {
+        KeyMetadata(name: "test", keyDescription: "", authRequired: false, locked: locked,
+                    publicKey: Data(count: 65), createdAt: Date(timeIntervalSince1970: 0))
+    }
+
+    @Test func theFirstSignatureForARememberedChainIsItsFirstUse() {
+        var key = makeKey()
+        key.setStanding(.approved, forChain: [github], at: now)
+        #expect(key.recordSignature(hops: [github], at: now) == .added)
+        #expect(key.recordSignature(hops: [github], at: now) == .updated)
+    }
+
+    @Test func aLockedKeyGainsNoNewDestination() {
+        var key = makeKey(locked: true)
+        #expect(key.recordSignature(hops: [github], at: now) == .skipped)
+        #expect(key.destinations.isEmpty)
+    }
+}

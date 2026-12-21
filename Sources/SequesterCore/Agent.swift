@@ -204,6 +204,7 @@ public struct Agent: Sendable {
         Log.agent.log("Sign request: key \(key.name, privacy: .public), requester \(session.provenance.displayName, privacy: .public) (pid \(session.provenance.pid, privacy: .public)), trust \(String(describing: session.provenance.trust), privacy: .public), app \(String(describing: appStanding), privacy: .public), chain \(DestinationRecord.bindingChainID(bindingChain), privacy: .public), decision \(String(describing: decision), privacy: .public)")
 
         var dialogShown = false
+        var rememberApproval = false
         switch decision {
         case .deny:
             if !known, let destination = bindingChain.last {
@@ -240,12 +241,15 @@ public struct Agent: Sendable {
                 // "Don't ask again" applies to either choice: allow remembers
                 // as approved, deny remembers as blocked, which lets one
                 // dialog end a stream of requests.
+                // A remembered block applies at once. A remembered approval
+                // waits for the signature to succeed, so a failed signature
+                // leaves no approved destination behind.
                 if approval.remember, !bindingChain.isEmpty {
-                    EnclaveKeyStore.setDestinationState(
-                        name: key.name,
-                        hops: bindingChain,
-                        state: approval.allowed ? .approved : .blocked
-                    )
+                    if approval.allowed {
+                        rememberApproval = true
+                    } else {
+                        EnclaveKeyStore.setDestinationState(name: key.name, hops: bindingChain, state: .blocked)
+                    }
                 }
                 guard approval.allowed else {
                     Log.agent.log("Denied signature with \(key.name, privacy: .public) for \(session.provenance.displayName, privacy: .public)")
@@ -264,10 +268,11 @@ public struct Agent: Sendable {
             )
             let raw = signed.signature
             Log.agent.log("Signed with \(key.name, privacy: .public) for \(session.provenance.displayName, privacy: .public)")
-            if !bindingChain.isEmpty {
-                EnclaveKeyStore.recordObservation(name: key.name, hops: bindingChain, createIfNew: true)
+            if rememberApproval {
+                EnclaveKeyStore.setDestinationState(name: key.name, hops: bindingChain, state: .approved)
             }
-            let firstUse = !bindingChain.isEmpty && !known
+            let firstUse = !bindingChain.isEmpty
+                && EnclaveKeyStore.recordObservation(name: key.name, hops: bindingChain, createIfNew: true) == .added
             let silent = SigningInteraction.silent(dialogShown: dialogShown, authRequired: key.authRequired,
                                                    reusedAuthorization: signed.reusedAuthorization)
             notifier?.signed(keyName: key.name, authRequired: key.authRequired,
@@ -289,7 +294,14 @@ public struct Agent: Sendable {
     /// silent signature requires it to match the destination binding, so a
     /// binding captured for one session cannot authorize another.
     private func destinationBound(session: AgentSession, dataToSign: Data) -> Bool {
-        guard let destination = session.bindings.last else { return false }
+        Self.isDestinationBound(bindings: session.bindings, dataToSign: dataToSign)
+    }
+
+    /// True when the last binding was made for authentication and the
+    /// signed data begins with that binding's session identifier. A chain
+    /// that ends on a forwarding hop has no destination to bind to.
+    static func isDestinationBound(bindings: [SessionBinding], dataToSign: Data) -> Bool {
+        guard let destination = bindings.last, !destination.isForwarding else { return false }
         var reader = SSHWireReader(dataToSign)
         guard let signedSessionID = try? reader.readString() else { return false }
         return signedSessionID == destination.sessionID

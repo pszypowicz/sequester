@@ -216,7 +216,7 @@ public enum EnclaveKeyStore {
         _ = try? KeyStorage.mutate(name: name) { m in
             guard createIfNew || m.destinations.contains(where: { $0.hops == hops }) else { return false }
             observation = m.recordSignature(hops: hops, at: Date())
-            return true
+            return observation != .skipped
         }
         return observation
     }
