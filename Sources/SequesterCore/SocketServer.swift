@@ -32,6 +32,15 @@ public final class MessageServer<Service: MessageService>: @unchecked Sendable {
 
     private static var maxConcurrentConnections: Int { 64 }
 
+    /// How long a connection may sit between messages. ssh closes its
+    /// agent connection once it has authenticated, so only a stuck or
+    /// hostile peer waits this long.
+    private static var idleTimeout: TimeInterval { 300 }
+
+    /// How long one message may take to arrive once its header has, and
+    /// how long a response may take to write.
+    private static var frameTimeout: TimeInterval { 10 }
+
     private let socketPath: String
     private let service: Service
     private let acceptQueue: DispatchQueue
@@ -115,17 +124,26 @@ public final class MessageServer<Service: MessageService>: @unchecked Sendable {
             let connectionLimit = connectionLimit
             connectionLimit.wait()
             DispatchQueue.global(qos: .userInitiated).async {
-                Self.handleConnection(fd: fd, service: service)
+                Self.handleConnection(fd: fd, service: service,
+                                      idleTimeout: Self.idleTimeout, frameTimeout: Self.frameTimeout)
                 connectionLimit.signal()
             }
         }
     }
 
-    private static func handleConnection(fd: Int32, service: Service) {
+    /// Serves one connection until the peer hangs up, sends a bad frame, or
+    /// goes quiet. Reads time out after `idleTimeout` between messages and
+    /// after `frameTimeout` inside one. Time spent in the handler, such as
+    /// waiting for an approval, does not count against either.
+    static func handleConnection(fd: Int32, service: Service,
+                                 idleTimeout: TimeInterval, frameTimeout: TimeInterval) {
         let session = service.makeSession(socket: fd)
         defer { close(fd) }
+        setTimeout(fd: fd, option: SO_SNDTIMEO, seconds: frameTimeout)
         while true {
+            setTimeout(fd: fd, option: SO_RCVTIMEO, seconds: idleTimeout)
             guard let header = readExactly(fd: fd, count: 4) else { return }
+            setTimeout(fd: fd, option: SO_RCVTIMEO, seconds: frameTimeout)
             let length = header.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian }
             guard length > 0, length <= maxMessageSize else { return }
             guard let message = readExactly(fd: fd, count: Int(length)) else { return }
@@ -133,6 +151,12 @@ public final class MessageServer<Service: MessageService>: @unchecked Sendable {
             let response = awaitBlocking { await service.handle(message: message, session: session) }
             guard writeFully(fd: fd, data: SSHWire.lengthPrefixed(response)) else { return }
         }
+    }
+
+    private static func setTimeout(fd: Int32, option: Int32, seconds: TimeInterval) {
+        let whole = seconds.rounded(.down)
+        var limit = timeval(tv_sec: Int(whole), tv_usec: Int32((seconds - whole) * 1_000_000))
+        setsockopt(fd, SOL_SOCKET, option, &limit, socklen_t(MemoryLayout<timeval>.size))
     }
 
     private static func readExactly(fd: Int32, count: Int) -> Data? {
