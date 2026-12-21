@@ -90,6 +90,11 @@ public enum SecretsErrorCode: String, Codable, Sendable {
     case authFailed
     case exportDisabled
     case internalError = "internal"
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .internalError
+    }
 }
 
 public struct SecretsResponse: Codable, Sendable, Equatable {

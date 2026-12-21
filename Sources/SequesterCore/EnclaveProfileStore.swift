@@ -32,12 +32,16 @@ public enum EnclaveProfileStore {
         SecureEnclave.isAvailable
     }
 
-    /// Validates the names and sizes of values being written. The total
-    /// variable count and plaintext size are checked at seal time, after
-    /// any merge.
+    private struct InvalidValue: LocalizedError {
+        let name: String
+        var errorDescription: String? { "The value of \(name) contains a NUL byte." }
+    }
+
+    /// The total variable count and plaintext size are checked at seal time after any merge.
     static func validate(values: [String: String]) throws {
         for (name, value) in values {
             try EnvName.validate(name)
+            guard !value.utf8.contains(0) else { throw InvalidValue(name: name) }
             guard value.utf8.count <= SecretsWireLimits.maxValueBytes else {
                 throw ProfileStoreError.valueTooLarge(name)
             }
@@ -60,7 +64,7 @@ public enum EnclaveProfileStore {
     /// key's access control.
     @discardableResult
     public static func create(name: String, tier: SecretTier, exportDisabled: Bool,
-                              values: [String: String]) throws -> ProfileMetadata {
+                              values: [String: String], selftest: Bool = false) throws -> ProfileMetadata {
         try ProfileName.validate(name)
         try validate(values: values)
         guard isEnclaveAvailable else { throw ProfileStoreError.enclaveUnavailable }
@@ -82,7 +86,7 @@ public enum EnclaveProfileStore {
         let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: access)
         let sealed = try sealChecked(values, to: key.publicKey)
         let now = Date()
-        let metadata = ProfileMetadata(
+        var metadata = ProfileMetadata(
             name: name,
             tier: tier,
             variableNames: values.keys.sorted(),
@@ -91,6 +95,7 @@ public enum EnclaveProfileStore {
             createdAt: now,
             updatedAt: now
         )
+        if selftest { metadata.selftestName = name }
         try ProfileStorage.save(value: StoredProfileValue(keyData: key.dataRepresentation, sealed: sealed),
                                 metadata: metadata)
         Log.secrets.log("Created profile \(name, privacy: .public), tier \(tier.rawValue, privacy: .public), \(values.count, privacy: .public) variables")
@@ -119,8 +124,12 @@ public enum EnclaveProfileStore {
     /// operation passed the same instance, with no expiry of its own, so
     /// reusing one outside a window would turn "Touch ID on every read"
     /// into an unbounded waiver.
-    public static func readValues(name: String, reason: String) throws -> (values: [String: String], reusedAuthorization: Bool) {
+    public static func readValues(name: String, reason: String, approved: ProfileMetadata? = nil,
+                                  grantGrace: Bool = false) throws -> (values: [String: String], reusedAuthorization: Bool) {
         let stored = try ProfileStorage.load(name: name)
+        if let approved, !stored.metadata.matchesApproval(approved) {
+            throw KeychainError.status(errSecInvalidItemRef)
+        }
         let scope = stored.metadata.rememberSeconds > 0 && stored.metadata.tier == .everyRead
             ? AuthorizationScope.profile(name) : nil
         // A held authorization outlives a screen lock, so never reuse one
@@ -140,7 +149,14 @@ public enum EnclaveProfileStore {
             AuthorizationWindows.shared.remember(scope: scope, context: context,
                                                  seconds: stored.metadata.rememberSeconds)
         }
-        _ = try? ProfileStorage.mutate(name: name) { $0.lastRead = Date(); return true }
+        _ = try? ProfileStorage.mutate(name: name) { current in
+            guard current.matchesApproval(stored.metadata) else { return false }
+            if grantGrace && !AuthorizationWindows.screenIsLocked() {
+                SecretsGraceWindows.shared.grant(profile: name, seconds: current.rememberSeconds)
+            }
+            current.lastRead = Date()
+            return true
+        }
         Log.secrets.debug("Decrypted profile \(name, privacy: .public), tier \(stored.metadata.tier.rawValue, privacy: .public), reused \(reused, privacy: .public)")
         return (values, reused)
     }
@@ -183,12 +199,8 @@ public enum EnclaveProfileStore {
 
         let recipient = try P256.KeyAgreement.PublicKey(x963Representation: stored.metadata.publicKey)
         let sealed = try sealChecked(values, to: recipient)
-        var metadata = stored.metadata
-        metadata.variableNames = values.keys.sorted()
-        metadata.updatedAt = Date()
-        try ProfileStorage.replace(name: name,
-                                   value: StoredProfileValue(keyData: stored.value.keyData, sealed: sealed),
-                                   metadata: metadata)
+        let metadata = try ProfileStorage.replace(name: name, expected: stored.value, sealed: sealed,
+                                                  variables: values.keys.sorted())
         SecretsGraceWindows.shared.revoke(profile: name)
         Log.secrets.log("Updated values of profile \(name, privacy: .public), now \(values.count, privacy: .public) variables")
         return metadata
@@ -198,9 +210,11 @@ public enum EnclaveProfileStore {
     public static func rename(name: String, to newName: String) throws -> ProfileMetadata {
         guard newName != name else { return try ProfileStorage.load(name: name).metadata }
         try ProfileName.validate(newName)
-        var metadata = try ProfileStorage.load(name: name).metadata
-        metadata.name = newName
-        try ProfileStorage.rename(from: name, metadata: metadata)
+        let metadata = try ProfileStorage.rename(from: name, to: newName)
+        for profile in [name, newName] {
+            AuthorizationWindows.shared.invalidate(prefix: AuthorizationScope.profilePrefix(profile))
+            SecretsGraceWindows.shared.revoke(profile: profile)
+        }
         Log.secrets.log("Renamed profile \(name, privacy: .public) to \(newName, privacy: .public)")
         return metadata
     }
@@ -216,8 +230,8 @@ public enum EnclaveProfileStore {
 
     /// Deletes the keychain item, which holds the only copies of the Enclave
     /// key handle and the ciphertext, so the values are unrecoverable.
-    public static func delete(name: String) throws {
-        try ProfileStorage.delete(name: name)
+    public static func delete(name: String, approved: ProfileMetadata? = nil) throws {
+        try ProfileStorage.delete(name: name, approved: approved)
         AuthorizationWindows.shared.invalidate(prefix: AuthorizationScope.profilePrefix(name))
         SecretsGraceWindows.shared.revoke(profile: name)
         Log.secrets.log("Deleted profile \(name, privacy: .public)")

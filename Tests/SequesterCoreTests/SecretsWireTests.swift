@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import SecretsWire
+@testable import SequesterCore
 
 @Suite struct SecretsWireTests {
 
@@ -60,9 +61,36 @@ import SecretsWire
     @Test func socketPath() {
         #expect(SecretsSocket.path(home: "/Users/u")
                 == "/Users/u/Library/Containers/cz.szypowi.sequester/Data/.sequester/secrets.sock")
-        #expect(SecretsSocket.resolvedPath(home: "/Users/u", environment: ["SEQUESTER_SECRETS_SOCK": "/tmp/t.sock"])
-                == "/tmp/t.sock")
+        let overridden = SecretsSocket.resolvedPath(home: "/Users/u", environment: ["SEQUESTER_SECRETS_SOCK": "/tmp/t.sock"])
+        #if DEBUG
+        #expect(overridden == "/tmp/t.sock")
+        #else
+        #expect(overridden == SecretsSocket.path(home: "/Users/u"))
+        #endif
         #expect(SecretsSocket.resolvedPath(home: "/Users/u", environment: [:])
                 == SecretsSocket.path(home: "/Users/u"))
     }
+}
+
+private struct DenyingApprover: SecretsApprover {
+    func approve(_ request: SecretsApprovalRequest) async -> SecretsApprovalDecision { .deny }
+}
+
+@Test func brokerRejectsFutureVersionsBeforeParsingOperations() async throws {
+    let peer = Provenance(pid: 1, path: nil)
+    let session = SecretsSession(peer: peer, responsible: peer)
+    let broker = SecretsBroker(approver: DenyingApprover())
+    for (json, expected) in [
+        (#"{"v":99,"op":"future"}"#, SecretsErrorCode.unsupportedVersion),
+        (#"{"v":1,"op":"future"}"#, .invalidRequest),
+        (#"{"v":1,"op":"set","profile":"sample","values":{"A":"a\u0000b"}}"#, .invalidVariable),
+    ] {
+        let data = await broker.handle(message: Data(json.utf8), session: session)
+        #expect(try SecretsCodec.decode(SecretsResponse.self, from: data).error == expected)
+    }
+}
+
+@Test func unknownErrorDecodesAsInternal() throws {
+    let data = Data(#"{"ok":false,"error":"future"}"#.utf8)
+    #expect(try SecretsCodec.decode(SecretsResponse.self, from: data).error == .internalError)
 }

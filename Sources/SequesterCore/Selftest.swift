@@ -9,8 +9,15 @@ import SecretsWire
 ///   .build/Sequester.app/Contents/MacOS/Sequester --selftest
 public enum Selftest {
 
-    private static let temporaryKeyName = "selftest-tmp"
-    private static let temporaryProfileName = "selftest-tmp-profile"
+    private static let keyMarker = "created by --selftest-create-key"
+
+    static func canDelete(_ key: KeyMetadata) -> Bool {
+        key.keyDescription == keyMarker
+    }
+
+    static func canDelete(_ profile: ProfileMetadata) -> Bool {
+        profile.selftestName == profile.name
+    }
 
     public static func run() -> Int32 {
         var failed = false
@@ -24,8 +31,11 @@ public enum Selftest {
             }
         }
 
-        try? EnclaveKeyStore.delete(name: temporaryKeyName)
-        try? EnclaveProfileStore.delete(name: temporaryProfileName)
+        let suffix = UUID().uuidString
+        let temporaryKeyName = "selftest-tmp-\(suffix)"
+        let temporaryProfileName = "selftest-tmp-profile-\(suffix)"
+        let renamedKey = "selftest-renamed-\(suffix)"
+        let renamedProfile = "selftest-profile-renamed-\(suffix)"
 
         check("secure enclave available") {
             guard EnclaveKeyStore.isEnclaveAvailable else {
@@ -44,11 +54,13 @@ public enum Selftest {
             }
             _ = try SecureEnclave.P256.Signing.PrivateKey(accessControl: access)
         }
+        var keyID: Data?
         check("create key (keychain + enclave)") {
-            try EnclaveKeyStore.create(
+            keyID = try EnclaveKeyStore.create(
                 name: temporaryKeyName, description: "selftest", authRequired: false
-            )
+            ).publicKey
         }
+        guard let keyID else { return 1 }
         check("key listed") {
             guard EnclaveKeyStore.list().contains(where: { $0.name == temporaryKeyName }) else {
                 throw KeychainError.notFound(temporaryKeyName)
@@ -107,8 +119,8 @@ public enum Selftest {
             }
         }
         check("rename") {
-            try EnclaveKeyStore.rename(name: temporaryKeyName, to: "selftest-renamed")
-            try EnclaveKeyStore.rename(name: "selftest-renamed", to: temporaryKeyName)
+            try EnclaveKeyStore.rename(name: temporaryKeyName, to: renamedKey)
+            try EnclaveKeyStore.rename(name: renamedKey, to: temporaryKeyName)
         }
         check("public key file") {
             let metadata = try KeyStorage.load(name: temporaryKeyName).metadata
@@ -118,6 +130,9 @@ public enum Selftest {
             }
         }
         check("delete key") {
+            guard try KeyStorage.load(name: temporaryKeyName).metadata.publicKey == keyID else {
+                throw KeychainError.status(errSecInvalidItemRef)
+            }
             try EnclaveKeyStore.delete(name: temporaryKeyName)
             guard !EnclaveKeyStore.list().contains(where: { $0.name == temporaryKeyName }) else {
                 throw KeychainError.duplicate(temporaryKeyName)
@@ -131,10 +146,14 @@ public enum Selftest {
             let opened = try ProfileCipher.decodeValues(try ProfileCipher.open(sealed, with: key))
             guard opened == values else { throw CryptoKitError.authenticationFailure }
         }
+        var profileID: Data?
         check("create profile (keychain + enclave)") {
-            try EnclaveProfileStore.create(name: temporaryProfileName, tier: .confirmEveryRead,
-                                           exportDisabled: false, values: ["SEQ_TEST_A": "alpha"])
+            profileID = try EnclaveProfileStore.create(
+                name: temporaryProfileName, tier: .confirmEveryRead,
+                exportDisabled: false, values: ["SEQ_TEST_A": "alpha"]
+            ).publicKey
         }
+        guard let profileID else { return 1 }
         check("profile listed") {
             guard EnclaveProfileStore.list().contains(where: { $0.name == temporaryProfileName }) else {
                 throw KeychainError.notFound(temporaryProfileName)
@@ -162,11 +181,13 @@ public enum Selftest {
             guard metadata.exportDisabled else { throw KeychainError.corruptItem }
         }
         check("profile rename") {
-            try EnclaveProfileStore.rename(name: temporaryProfileName, to: "selftest-profile-renamed")
-            try EnclaveProfileStore.rename(name: "selftest-profile-renamed", to: temporaryProfileName)
+            try EnclaveProfileStore.rename(name: temporaryProfileName, to: renamedProfile)
+            try EnclaveProfileStore.rename(name: renamedProfile, to: temporaryProfileName)
         }
         check("delete profile") {
-            try EnclaveProfileStore.delete(name: temporaryProfileName)
+            let metadata = try ProfileStorage.load(name: temporaryProfileName).metadata
+            guard metadata.publicKey == profileID else { throw KeychainError.status(errSecInvalidItemRef) }
+            try EnclaveProfileStore.delete(name: temporaryProfileName, approved: metadata)
             guard !EnclaveProfileStore.list().contains(where: { $0.name == temporaryProfileName }) else {
                 throw KeychainError.duplicate(temporaryProfileName)
             }
@@ -181,7 +202,7 @@ public enum Selftest {
         do {
             _ = try EnclaveProfileStore.create(
                 name: name, tier: .noPrompt, exportDisabled: exportDisabled,
-                values: ["SEQ_TEST_A": "alpha", "SEQ_TEST_B": "beta"]
+                values: ["SEQ_TEST_A": "alpha", "SEQ_TEST_B": "beta"], selftest: true
             )
             print("created \(name)")
             return 0
@@ -191,9 +212,14 @@ public enum Selftest {
         }
     }
 
-    public static func deleteProfile(name: String) -> Int32 {
+    public static func deleteTestProfile(name: String) -> Int32 {
         do {
-            try EnclaveProfileStore.delete(name: name)
+            let metadata = try ProfileStorage.load(name: name).metadata
+            guard canDelete(metadata) else {
+                print("FAIL delete: not a self-test profile")
+                return 1
+            }
+            try EnclaveProfileStore.delete(name: name, approved: metadata)
             print("deleted \(name)")
             return 0
         } catch {
@@ -205,7 +231,7 @@ public enum Selftest {
     public static func createKey(name: String) -> Int32 {
         do {
             let metadata = try EnclaveKeyStore.create(
-                name: name, description: "created by --selftest-create-key", authRequired: false
+                name: name, description: keyMarker, authRequired: false
             )
             // Auto-approve local use so a scripted, non-forwarded, verified
             // connection (scripts/agent-e2e.py) signs without a dialog.
@@ -219,8 +245,12 @@ public enum Selftest {
         }
     }
 
-    public static func deleteKey(name: String) -> Int32 {
+    public static func deleteTestKey(name: String) -> Int32 {
         do {
+            guard try canDelete(KeyStorage.load(name: name).metadata) else {
+                print("FAIL delete: not a self-test key")
+                return 1
+            }
             try EnclaveKeyStore.delete(name: name)
             print("deleted \(name)")
             return 0

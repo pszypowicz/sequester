@@ -64,7 +64,7 @@ These rules hold while debugging too, and they cover any part of a value.
 
 `sequester secret set <profile> KEY...` reads each value from the terminal with echo off. Your shell has no terminal. The command therefore fails with `Values must be entered interactively, and no terminal is available.` Do not try to feed it through a pipe, `script`, `expect`, or a file. Give the user the exact command to run in a terminal window of their own. Never ask them to paste a value into the chat. If they already pasted one, store nothing yourself. Tell them it is now in the transcript and suggest rotating it.
 
-Two `secret set` flags apply only at profile creation, so ask before you use them: `--prompt touch-id|confirm|none` (Touch ID is the default) and `--no-export`. The CLI cannot change them later. Run `sequester secret rm <profile>` only at the user's request, because it destroys the values permanently. The app confirms every create, update, and delete in a dialog of its own.
+Ask before using `--prompt touch-id|confirm|none` or `--no-export` with `secret set`. Both flags apply only at profile creation. The confirmation tier is permanent and defaults to Touch ID. You can change the export setting in the app. Run `sequester secret rm <profile>` only at the user's request, because it destroys the values permanently. The app confirms every create, update, and delete in a dialog of its own.
 
 ## Approvals and waiting
 
@@ -72,15 +72,18 @@ Each profile confirms reads with Touch ID, with a dialog, or not at all, as `sec
 
 While an approval is pending, `sequester` prints "Waiting for approval in Sequester..." to stderr and blocks with no timeout of its own. Run it with a timeout of about two minutes.
 
-| `sequester` exit status | Meaning                                                                                                  |
-| ----------------------- | -------------------------------------------------------------------------------------------------------- |
-| 0, or the command's own | Success. `env exec` replaces itself with the command, so you see the command's status.                   |
-| 1                       | Local failure: bad arguments, no profile by that name, no terminal for `secret set`.                     |
-| 2                       | Refused: the user clicked Deny, Touch ID was canceled or failed, the screen is locked, or export is off. |
-| 3                       | Sequester is not running. Ask the user to open it.                                                       |
-| 127                     | The command after `--` was not found.                                                                    |
+| `sequester` exit status | Meaning |
+| --- | --- |
+| 0 | The command succeeded. |
+| 1 | A local operation failed. For example, the profile does not exist or `secret set` has no terminal. |
+| 2 | Refused: the user clicked Deny, Touch ID was canceled or failed, the screen is locked, or export is off. |
+| 3 | Sequester is not running. Ask the user to open it. |
+| 64 | The command line has a usage error. Correct the arguments. |
+| 127 | `env exec` failed to start the command. |
 
-After a 2, do not retry on your own. Ask the user, because the refusal can be on purpose.
+Once `env exec` starts the command, it returns that command's own exit status. The command can use any of these codes for its own errors.
+
+After a refusal, do not retry on your own. Ask the user, because the refusal can be on purpose.
 
 ## SSH through the agent
 
@@ -96,7 +99,7 @@ Make one attempt with a timeout of about two minutes. If it fails, assume the us
 | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | No output until the timeout                                                      | A prompt is waiting and the user is not at the Mac.                                                                                                                                                                                                                                        |
 | `agent refused operation` or `sign_and_send_pubkey: signing failed` after a wait | The user denied it, or Touch ID was canceled.                                                                                                                                                                                                                                              |
-| The same error within a second or so                                             | A setting refused without asking: the destination is blocked, the key is locked to its current destinations, forwarded requests are blocked, or the requesting app was blocked. Sequester has no global lock to undo. The user changes this on the key's page or the Apps page in the app. |
+| The same error within a second or so                                             | A setting blocked the destination, the requesting app, or forwarded requests. The key can also be locked to its current destinations. Sequester has no global lock to undo. The user changes this on the key's page or the Apps page in the app. |
 | `Permission denied (publickey)` with no agent error                              | The server rejected every key offered. `~/.ssh/config` can point at another `IdentityFile`, or the public key is not on the server.                                                                                                                                                          |
 | `The agent has no identities`, or `Error connecting to agent`                    | ssh is not talking to Sequester's socket, or Sequester is not running.                                                                                                                                                                                                                      |
 

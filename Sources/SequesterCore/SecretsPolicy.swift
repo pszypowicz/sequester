@@ -51,17 +51,21 @@ public final class SecretsGraceWindows: @unchecked Sendable {
     public static let shared = SecretsGraceWindows()
 
     private let lock = NSLock()
-    private var expiries: [String: Date] = [:]
+    private var expiries: [String: ContinuousClock.Instant] = [:]
 
     public init() {}
 
-    public func grant(profile: String, seconds: TimeInterval, now: Date = Date()) {
+    public func grant(profile: String, seconds: TimeInterval, now: ContinuousClock.Instant = .now) {
         guard seconds > 0 else { return }
         lock.lock(); defer { lock.unlock() }
-        expiries[profile] = now.addingTimeInterval(seconds)
+        expiries[profile] = now + .seconds(seconds)
     }
 
-    public func isActive(profile: String, now: Date = Date()) -> Bool {
+    func canReuse(_ metadata: ProfileMetadata, locked: @autoclosure () -> Bool) -> Bool {
+        metadata.rememberSeconds > 0 && isActive(profile: metadata.name) && !locked()
+    }
+
+    public func isActive(profile: String, now: ContinuousClock.Instant = .now) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard let expiry = expiries[profile] else { return false }
         if expiry <= now {

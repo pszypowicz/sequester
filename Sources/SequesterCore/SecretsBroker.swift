@@ -1,4 +1,6 @@
 import Foundation
+import CryptoKit
+import LocalAuthentication
 import SecretsWire
 
 /// Per-connection state for the secrets socket: the connecting peer (the
@@ -144,11 +146,13 @@ public struct SecretsBroker: Sendable {
     }
 
     private func respond(to message: Data, session: SecretsSession) async -> SecretsResponse {
+        struct Version: Decodable { let v: Int }
+        if let version = try? SecretsCodec.decode(Version.self, from: message),
+           version.v != SecretsWireLimits.version {
+            return .failure(.unsupportedVersion, "Protocol version \(version.v) is not supported.")
+        }
         guard let request = try? SecretsCodec.decode(SecretsRequest.self, from: message) else {
             return .failure(.invalidRequest, "The request could not be parsed.")
-        }
-        guard request.v == SecretsWireLimits.version else {
-            return .failure(.unsupportedVersion, "Protocol version \(request.v) is not supported.")
         }
         switch request.op {
         case .list:
@@ -182,11 +186,12 @@ public struct SecretsBroker: Sendable {
             return .failure(.exportDisabled, "Profile \"\(name)\" does not allow env export. Use env exec instead.")
         }
 
-        let graceActive = SecretsGraceWindows.shared.isActive(profile: name)
+        let graceActive = SecretsGraceWindows.shared.canReuse(metadata, locked: AuthorizationWindows.screenIsLocked())
         let outcome = SecretsPolicy.outcome(tier: metadata.tier, operation: .get, graceActive: graceActive)
         Log.secrets.log("Get request: profile \(name, privacy: .public), tier \(metadata.tier.rawValue, privacy: .public), requester \(session.requesterLabel, privacy: .public), peer \(session.peer.displayName, privacy: .public), grace \(graceActive, privacy: .public), outcome \(String(describing: outcome), privacy: .public)")
 
         var confirmed = false
+        var grantGrace = false
         if outcome == .dialogAsk {
             let decision = await approve(kind: .read, metadata: metadata, session: session,
                                          offersGrace: metadata.tier == .confirmEveryRead
@@ -194,15 +199,14 @@ public struct SecretsBroker: Sendable {
             guard decision.allowed else {
                 return .failure(.denied, "Refused.")
             }
-            if decision.grantGrace {
-                SecretsGraceWindows.shared.grant(profile: name, seconds: metadata.rememberSeconds)
-            }
+            grantGrace = decision.grantGrace
             confirmed = true
         }
 
         do {
             let read = try EnclaveProfileStore.readValues(
-                name: name, reason: readReason(metadata: metadata, session: session))
+                name: name, reason: readReason(metadata: metadata, session: session),
+                approved: metadata, grantGrace: grantGrace)
             let silent = !confirmed && (metadata.tier != .everyRead || read.reusedAuthorization)
             notifier?.read(profile: name, tier: metadata.tier,
                            requester: session.requesterLabel, silent: silent,
@@ -223,7 +227,7 @@ public struct SecretsBroker: Sendable {
         }
         let existing = EnclaveProfileStore.find(name: name)
         if existing != nil && request.create != nil {
-            return .failure(.exists, "Profile \"\(name)\" already exists; the confirmation tier and export setting are fixed at creation.")
+            return .failure(.exists, "Profile \"\(name)\" already exists. The confirmation tier is permanent. You can change the export setting in the app.")
         }
 
         let create = request.create ?? CreateOptions(tier: .everyRead, exportDisabled: false)
@@ -256,9 +260,10 @@ public struct SecretsBroker: Sendable {
             )
             notifier?.changed(profile: name, change: .created, requester: session.requesterLabel)
             return SecretsResponse(ok: true, created: true, variables: metadata.variableNames)
-        } catch let error as ProfileStoreError {
-            return .failure(.tooLarge, error.localizedDescription)
         } catch {
+            if existing == nil || error is ProfileStoreError {
+                return Self.creationFailure(error)
+            }
             return decryptFailure(error, profile: name)
         }
     }
@@ -275,7 +280,7 @@ public struct SecretsBroker: Sendable {
             return .failure(.denied, "Refused.")
         }
         do {
-            try EnclaveProfileStore.delete(name: name)
+            try EnclaveProfileStore.delete(name: name, approved: metadata)
             notifier?.changed(profile: name, change: .deleted, requester: session.requesterLabel)
             return SecretsResponse(ok: true)
         } catch {
@@ -301,6 +306,34 @@ public struct SecretsBroker: Sendable {
         return decision
     }
 
+    private static let authenticationFailure = SecretsResponse.failure(
+        .authFailed, "Authentication failed or was cancelled."
+    )
+
+    static func creationFailure(_ error: Error) -> SecretsResponse {
+        if let store = error as? ProfileStoreError {
+            switch store {
+            case .tooManyVariables, .valueTooLarge, .profileTooLarge:
+                return .failure(.tooLarge, store.localizedDescription)
+            case .enclaveUnavailable:
+                return .failure(.internalError, store.localizedDescription)
+            }
+        }
+        let failure = error as NSError
+        if let auth = error as? LAError,
+           [.authenticationFailed, .userCancel, .systemCancel, .appCancel, .userFallback].contains(auth.code) {
+            return authenticationFailure
+        }
+        if case CryptoKitError.authenticationFailure = error {
+            return authenticationFailure
+        }
+        if failure.domain == NSOSStatusErrorDomain,
+           [Int(errSecUserCanceled), Int(errSecAuthFailed)].contains(failure.code) {
+            return authenticationFailure
+        }
+        return .failure(.internalError, error.localizedDescription)
+    }
+
     private func validate(name: String, values: [String: String]) -> SecretsResponse? {
         do {
             try ProfileName.validate(name)
@@ -310,7 +343,7 @@ public struct SecretsBroker: Sendable {
         do {
             try EnclaveProfileStore.validate(values: values)
         } catch let error as ProfileStoreError {
-            return .failure(.tooLarge, error.localizedDescription)
+            return Self.creationFailure(error)
         } catch {
             return .failure(.invalidVariable, error.localizedDescription)
         }
@@ -336,7 +369,7 @@ public struct SecretsBroker: Sendable {
         case is ProfileCipherError, is DecodingError, is KeychainError:
             return .failure(.internalError, error.localizedDescription)
         default:
-            return .failure(.authFailed, "Authentication failed or was cancelled.")
+            return Self.authenticationFailure
         }
     }
 }

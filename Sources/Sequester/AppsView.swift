@@ -41,20 +41,35 @@ final class AppAuthStore {
         }
     }
 
+    private(set) var errorMessage: String?
+
     func reload() {
-        authorizations = AppAuthorizationStore.list()
-            .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+        do {
+            authorizations = try AppAuthorizationStore.list()
+                .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     func setState(_ authorization: AppAuthorization, state: AppState) {
-        AppAuthorizationStore.setState(identity: authorization.identity, displayName: authorization.displayName,
-                                       state: state, now: Date())
-        reload()
+        do {
+            try AppAuthorizationStore.setState(identity: authorization.identity, displayName: authorization.displayName,
+                                               state: state, now: Date())
+            reload()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     func remove(_ authorization: AppAuthorization) {
-        AppAuthorizationStore.remove(identity: authorization.identity)
-        reload()
+        do {
+            try AppAuthorizationStore.remove(identity: authorization.identity)
+            reload()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }
 
@@ -69,7 +84,10 @@ struct AppsView: View {
     var body: some View {
         Form {
             Section {
-                if store.authorizations.isEmpty {
+                if let error = store.errorMessage {
+                    Text(error).foregroundStyle(.red)
+                }
+                if store.authorizations.isEmpty && store.errorMessage == nil {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("No app authorizations yet")
                         Text("When an app first asks to use a key, you can allow or block it. Your permanent choices appear here.")

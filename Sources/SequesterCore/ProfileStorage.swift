@@ -16,6 +16,17 @@ public struct StoredProfileValue: Codable, Sendable {
     /// The ProfileCipher blob holding the values.
     public var sealed: Data
 
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        v = try container.decode(Int.self, forKey: .v)
+        guard v == 1 else {
+            throw DecodingError.dataCorruptedError(forKey: .v, in: container,
+                                                   debugDescription: "Unsupported profile version.")
+        }
+        keyData = try container.decode(Data.self, forKey: .keyData)
+        sealed = try container.decode(Data.self, forKey: .sealed)
+    }
+
     public init(keyData: Data, sealed: Data) {
         self.v = 1
         self.keyData = keyData
@@ -68,19 +79,36 @@ public enum ProfileStorage {
         return metadata
     }
 
+    static func updatedMetadata(_ current: ProfileMetadata, value: StoredProfileValue,
+                                expected: StoredProfileValue, variables: [String]) throws -> ProfileMetadata {
+        guard value.sealed == expected.sealed, value.keyData == expected.keyData else {
+            throw KeychainError.status(errSecInvalidItemRef)
+        }
+        var metadata = current
+        metadata.variableNames = variables
+        metadata.updatedAt = Date()
+        return metadata
+    }
+
     /// Swaps the sealed value and the metadata in one keychain update, so
     /// the ciphertext and the variable-name list can never diverge.
-    public static func replace(name: String, value: StoredProfileValue, metadata: ProfileMetadata) throws {
+    static func replace(name: String, expected: StoredProfileValue, sealed: Data,
+                        variables: [String]) throws -> ProfileMetadata {
         mutationLock.lock()
         defer { mutationLock.unlock() }
+        var current = try load(name: name)
+        let metadata = try updatedMetadata(current.metadata, value: current.value,
+                                           expected: expected, variables: variables)
+        current.value.sealed = sealed
         let update: [CFString: Any] = [
-            kSecValueData: try JSONEncoder().encode(value),
+            kSecValueData: try JSONEncoder().encode(current.value),
             kSecAttrGeneric: try JSONEncoder().encode(metadata),
         ]
         let status = SecItemUpdate(baseQuery(name: name) as CFDictionary, update as CFDictionary)
         if status == errSecItemNotFound { throw KeychainError.notFound(name) }
         guard status == errSecSuccess else { throw KeychainError.status(status) }
         postChange()
+        return metadata
     }
 
     public static func save(value: StoredProfileValue, metadata: ProfileMetadata) throws {
@@ -158,9 +186,11 @@ public enum ProfileStorage {
 
     /// Moves an item to a new account (the profile's new name), updating the
     /// label and metadata with it. The keychain enforces name uniqueness.
-    public static func rename(from oldName: String, metadata: ProfileMetadata) throws {
+    static func rename(from oldName: String, to newName: String) throws -> ProfileMetadata {
         mutationLock.lock()
         defer { mutationLock.unlock() }
+        var metadata = try load(name: oldName).metadata
+        metadata.name = newName
         let update: [CFString: Any] = [
             kSecAttrAccount: metadata.name,
             kSecAttrLabel: "Sequester profile: \(metadata.name)",
@@ -170,6 +200,7 @@ public enum ProfileStorage {
         switch status {
         case errSecSuccess:
             postChange()
+            return metadata
         case errSecItemNotFound:
             throw KeychainError.notFound(oldName)
         case errSecDuplicateItem:
@@ -179,9 +210,12 @@ public enum ProfileStorage {
         }
     }
 
-    public static func delete(name: String) throws {
+    public static func delete(name: String, approved: ProfileMetadata? = nil) throws {
         mutationLock.lock()
         defer { mutationLock.unlock() }
+        if let approved, try !load(name: name).metadata.matchesApproval(approved) {
+            throw KeychainError.status(errSecInvalidItemRef)
+        }
         let status = SecItemDelete(baseQuery(name: name) as CFDictionary)
         if status == errSecItemNotFound { throw KeychainError.notFound(name) }
         guard status == errSecSuccess else { throw KeychainError.status(status) }
@@ -189,6 +223,8 @@ public enum ProfileStorage {
     }
 
     private static func postChange() {
-        NotificationCenter.default.post(name: .sequesterProfilesDidChange, object: nil)
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .sequesterProfilesDidChange, object: nil)
+        }
     }
 }

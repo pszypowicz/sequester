@@ -127,16 +127,15 @@ public enum AppDecisionRecorder {
             if let identity = provenance.identityKey, let instance = instanceID {
                 AppSessionGrants.shared.allow(identity: identity, instance: instance)
             }
-        case .always:
+        case .always, .block:
             if let identity = provenance.identityKey {
-                AppAuthorizationStore.setState(identity: identity, displayName: provenance.displayName,
-                                               state: .allowed, now: Date())
-            }
-        case .block:
-            if let identity = provenance.identityKey {
-                AppAuthorizationStore.setState(identity: identity, displayName: provenance.displayName,
-                                               state: .blocked, now: Date())
-            } else if let instance = instanceID {
+                do {
+                    try AppAuthorizationStore.setState(identity: identity, displayName: provenance.displayName,
+                                                       state: scope == .block ? .blocked : .allowed, now: Date())
+                } catch {
+                    Log.store.error("Could not save app authorization: \(error.localizedDescription, privacy: .public)")
+                }
+            } else if scope == .block, let instance = instanceID {
                 AppSessionGrants.shared.block(instance: instance)
             }
         }

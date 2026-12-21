@@ -30,7 +30,7 @@ import SecretsWire
 
 @Suite struct SecretsGraceWindowsTests {
 
-    private let epoch = Date(timeIntervalSince1970: 1_000_000)
+    private let epoch = ContinuousClock.now
 
     @Test func grantIsScopedToOneProfile() {
         let windows = SecretsGraceWindows()
@@ -42,8 +42,17 @@ import SecretsWire
     @Test func windowExpires() {
         let windows = SecretsGraceWindows()
         windows.grant(profile: "a", seconds: 300, now: epoch)
-        #expect(windows.isActive(profile: "a", now: epoch.addingTimeInterval(299)))
-        #expect(!windows.isActive(profile: "a", now: epoch.addingTimeInterval(300)))
+        #expect(windows.isActive(profile: "a", now: epoch + .seconds(299)))
+        #expect(!windows.isActive(profile: "a", now: epoch + .seconds(300)))
+    }
+
+    @Test func resetClosesAllWindows() {
+        let windows = SecretsGraceWindows()
+        windows.grant(profile: "a", seconds: 300, now: epoch)
+        windows.grant(profile: "b", seconds: 300, now: epoch)
+        windows.reset()
+        #expect(!windows.isActive(profile: "a", now: epoch))
+        #expect(!windows.isActive(profile: "b", now: epoch))
     }
 
     @Test func revokeClosesTheWindow() {

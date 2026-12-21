@@ -97,7 +97,7 @@ enum SelftestCLI {
         }
         if let index = arguments.firstIndex(of: "--selftest-delete-key"),
            index + 1 < arguments.count {
-            exit(Selftest.deleteKey(name: arguments[index + 1]))
+            exit(Selftest.deleteTestKey(name: arguments[index + 1]))
         }
         if let index = arguments.firstIndex(of: "--selftest-create-profile"),
            index + 1 < arguments.count {
@@ -109,7 +109,7 @@ enum SelftestCLI {
         }
         if let index = arguments.firstIndex(of: "--selftest-delete-profile"),
            index + 1 < arguments.count {
-            exit(Selftest.deleteProfile(name: arguments[index + 1]))
+            exit(Selftest.deleteTestProfile(name: arguments[index + 1]))
         }
     }
 }

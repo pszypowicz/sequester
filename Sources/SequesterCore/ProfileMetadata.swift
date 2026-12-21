@@ -29,6 +29,7 @@ public struct ProfileMetadata: Codable, Hashable, Sendable, Identifiable {
     public let createdAt: Date
     public var updatedAt: Date
     public var lastRead: Date?
+    var selftestName: String?
     /// This profile's own notification settings. Nil, the default, follows
     /// the global ones.
     public var notifications: ProfileNotificationOverride?
@@ -49,6 +50,12 @@ public struct ProfileMetadata: Codable, Hashable, Sendable, Identifiable {
         self.updatedAt = updatedAt
         self.lastRead = lastRead
         self.notifications = notifications
+    }
+
+    func matchesApproval(_ approved: ProfileMetadata) -> Bool {
+        name == approved.name && publicKey == approved.publicKey && updatedAt == approved.updatedAt
+            && tier == approved.tier && exportDisabled == approved.exportDisabled
+            && rememberSeconds == approved.rememberSeconds
     }
 
     public var summary: ProfileSummary {
