@@ -245,13 +245,16 @@ public enum EnclaveKeyStore {
         _ = try? KeyStorage.mutate(name: name) { m in
             let before = m.destinations.count
             m.destinations.removeAll { $0.id == id }
-            return m.destinations.count != before
+            guard m.destinations.count != before else { return false }
+            m.pruneOrphanedBranchRules()
+            return true
         }
         Log.store.log("Removed destination \(id, privacy: .public) of \(name, privacy: .public)")
     }
 
     /// Forgets every observed path whose binding chain starts with these hops, i.e.
-    /// the whole subtree rooted at a hop.
+    /// the whole subtree rooted at a hop, along with the branch rules that
+    /// no remaining path sits under.
     public static func removeDestinationsUnder(name: String, prefix: [BindingHop]) {
         guard !prefix.isEmpty else { return }
         _ = try? KeyStorage.mutate(name: name) { m in
@@ -259,7 +262,9 @@ public enum EnclaveKeyStore {
             m.destinations.removeAll { record in
                 record.hops.count >= prefix.count && Array(record.hops.prefix(prefix.count)) == prefix
             }
-            return m.destinations.count != before
+            guard m.destinations.count != before else { return false }
+            m.pruneOrphanedBranchRules()
+            return true
         }
         Log.store.log("Removed destinations under \(DestinationRecord.bindingChainID(prefix), privacy: .public) of \(name, privacy: .public)")
     }

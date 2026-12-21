@@ -159,6 +159,18 @@ public struct KeyMetadata: Codable, Hashable, Sendable, Identifiable {
         self.createdAt = createdAt
     }
 
+    /// Drops every branch rule that no remaining destination sits under.
+    /// The key's page draws a branch only from its destinations, so such a
+    /// rule would keep governing requests without appearing anywhere.
+    mutating func pruneOrphanedBranchRules() {
+        branchRules.removeAll { rule in
+            !destinations.contains { record in
+                record.hops.count > rule.hops.count
+                    && Array(record.hops.prefix(rule.hops.count)) == rule.hops
+            }
+        }
+    }
+
     public var publicKeyBlob: Data {
         OpenSSH.p256PublicKeyBlob(x963: publicKey)
     }

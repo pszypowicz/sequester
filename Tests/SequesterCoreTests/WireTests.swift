@@ -403,6 +403,17 @@ import CryptoKit
         #expect(PolicyEngine.evaluate(key: key, bindingChain: [vm2, github], appStanding: .allowed, trust: .applePlatform) == .allow)
     }
 
+    @Test func forgettingTheLastDestinationUnderABranchDropsItsRule() {
+        var key = makeKey(
+            destinations: [record([vm1, github], .neutral), record([vm2, github], .neutral)],
+            rules: [BranchRule(hops: [vm1], state: .approved), BranchRule(hops: [vm2], state: .blocked)]
+        )
+        key.destinations.removeAll { $0.hops == [vm1, github] }
+        key.pruneOrphanedBranchRules()
+        #expect(key.branchRules == [BranchRule(hops: [vm2], state: .blocked)])
+        #expect(PolicyEngine.evaluate(key: key, bindingChain: [vm1, github], appStanding: .allowed, trust: .applePlatform) == .ask)
+    }
+
     @Test func lockDeniesAnUnknownDestinationUnderAnApprovedBranch() {
         let gitlab = BindingHop(fingerprint: "SHA256:gl", algorithm: "ssh-ed25519", forwarding: false)
         var key = makeKey(
