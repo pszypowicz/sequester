@@ -69,6 +69,8 @@ On every launch, the app rewrites each `.pub` file whose content drifted from it
 
 ## Items from other versions
 
-Sequester is pre-1.0 and reads only the current storage format, with no migrations. An item written by a different version can stop decoding. It still reserves its name, and a key item can still hold an Enclave key. The sidebar therefore shows it as a greyed-out unreadable entry, and the item does not disappear. To delete the entry, right-click it and type its name to confirm. When you remove the last unreadable key item, the file sync prunes the `.pub` files left behind.
+Sequester 1.0 reads the items that version 0.2.1 or later wrote, and every later 1.x release reads them too. There are no migrations. A 1.x release adds only fields that older items can omit.
+
+An item from 0.2.0 or earlier, or from a later major version, does not decode. It still reserves its name, and a key item can still hold an Enclave key. The sidebar therefore shows it as a grayed-out unreadable entry, and the item does not disappear. To delete the entry, right-click it and type its name to confirm. When you remove the last unreadable key item, the file sync prunes the `.pub` files left behind.
 
 The CLI commands above reach the same items, so the UI is a convenience rather than a requirement. A recreated key is a new key pair, and its public half must replace the old one on every host and service that used it.

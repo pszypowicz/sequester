@@ -1,14 +1,10 @@
 # Sequester
 
-> **Beta:** Sequester is pre-1.0. Backward compatibility is not guaranteed until version 1.0.0.
-
 A macOS menu bar app that keeps SSH keys in the Secure Enclave and serves them to ssh through the standard agent protocol. Private keys are generated inside the Enclave and cannot be exported, so there is no key file on disk to steal. Sequester writes the public half of each key to disk, so `~/.ssh/config` can reference it with a per-host `IdentityFile` entry.
 
 Sequester adds a per-key signing policy aimed at agent-forwarding abuse. If you forward your agent to a remote host, a compromised host can request signatures with any of your keys. It can then hop onward to other servers. For each key, you set how Sequester answers such requests.
 
-## Status
-
-Early proof of concept. Working today:
+## Features
 
 - ECDSA P-256 key generation in the Secure Enclave, with an optional Touch ID requirement enforced by the Enclave itself.
 - SSH agent over a Unix socket (identity listing and signing).
@@ -25,6 +21,10 @@ brew install pszypowicz/tap/sequester
 ```
 
 Or download the notarized `Sequester.dmg` from the [latest release](https://github.com/pszypowicz/sequester/releases/latest) and drag Sequester into Applications. Requires macOS 27 or later.
+
+## Compatibility
+
+Sequester follows semantic versioning, so a breaking change raises the major version. Every 1.x release reads the keychain items and files that an earlier 1.x release wrote. The `sequester` CLI keeps its commands, flags, and exit codes across 1.x. [docs/storage.md](docs/storage.md) lists the older items that 1.0 reads.
 
 ## Keys
 
