@@ -103,22 +103,26 @@ public enum PolicyEngine {
         if record?.state == .approved {
             return .allow
         }
-        if branchRules.contains(where: { $0.state == .approved }) {
-            return .allow
-        }
         // Approve-all signs anything not blocked above, forwarded included.
         if key.approveAll {
             return .allow
         }
         // The lock freezes the known destination list rather than the
-        // approved set: a recorded chain keeps asking (on a Touch ID key
-        // that is the Enclave prompt), and only a chain with no record is
-        // denied without asking. Approval can never be granted on a Touch
-        // ID key, so locking to approvals alone would deny everything such
-        // a key ever signed for. The lock only narrows: a known chain asks
-        // even where auto-approve would otherwise allow it.
+        // approved set: a recorded chain keeps its standing (on a Touch ID
+        // key that is the Enclave prompt), and only a chain with no record
+        // is denied without asking, even under an approved branch. Approval
+        // can never be granted on a Touch ID key, so locking to approvals
+        // alone would deny everything such a key ever signed for.
+        if key.locked && record == nil {
+            return .deny
+        }
+        if branchRules.contains(where: { $0.state == .approved }) {
+            return .allow
+        }
+        // The lock only narrows: a known chain asks even where auto-approve
+        // would otherwise allow it.
         if key.locked {
-            return record != nil ? .ask : .deny
+            return .ask
         }
         if key.autoApprove && !bindingChain.isEmpty && !bindingChain.contains(where: { $0.forwarding }) {
             return .allow

@@ -403,6 +403,18 @@ import CryptoKit
         #expect(PolicyEngine.evaluate(key: key, bindingChain: [vm2, github], appStanding: .allowed, trust: .applePlatform) == .allow)
     }
 
+    @Test func lockDeniesAnUnknownDestinationUnderAnApprovedBranch() {
+        let gitlab = BindingHop(fingerprint: "SHA256:gl", algorithm: "ssh-ed25519", forwarding: false)
+        var key = makeKey(
+            destinations: [record([vm2, github], .neutral)],
+            rules: [BranchRule(hops: [vm2], state: .approved)]
+        )
+        key.locked = true
+        #expect(PolicyEngine.evaluate(key: key, bindingChain: [vm2, gitlab], appStanding: .allowed, trust: .applePlatform) == .deny)
+        // A destination already on the list keeps its branch approval.
+        #expect(PolicyEngine.evaluate(key: key, bindingChain: [vm2, github], appStanding: .allowed, trust: .applePlatform) == .allow)
+    }
+
     @Test func approveAllSignsUnblockedIncludingForwarded() {
         var key = makeKey()
         key.approveAll = true
