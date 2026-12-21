@@ -3,7 +3,7 @@ import SequesterCore
 
 extension RememberWindow {
 
-    @ViewBuilder
+    @MainActor @ViewBuilder
     static func picker(selection: Binding<TimeInterval>, info: String) -> some View {
         Picker(selection: selection) {
             ForEach(choices, id: \.self) { seconds in

@@ -38,8 +38,13 @@ struct EnvExec: ParsableCommand {
             let response = try SecretsClient()
                 .send(SecretsRequest(op: .get, profile: profile, purpose: .exec))
                 .unwrap()
-            for (key, value) in response.values ?? [:] {
-                setenv(key, value, 1)
+            guard let values = response.values else {
+                throw CLIError.local("Malformed response from Sequester.")
+            }
+            for (key, value) in values {
+                guard !value.utf8.contains(0), setenv(key, value, 1) == 0 else {
+                    throw CLIError.local("Could not set environment variable.")
+                }
             }
             let argv = command.map { strdup($0) } + [nil]
             execvp(argv[0]!, argv)
@@ -71,7 +76,10 @@ struct EnvExport: ParsableCommand {
             let response = try SecretsClient()
                 .send(SecretsRequest(op: .get, profile: profile, purpose: .export))
                 .unwrap()
-            let script = format.script(values: response.values ?? [:])
+            guard let values = response.values else {
+                throw CLIError.local("Malformed response from Sequester.")
+            }
+            let script = format.script(values: values)
             if !script.isEmpty {
                 print(script)
             }

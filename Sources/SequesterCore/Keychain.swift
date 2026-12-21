@@ -113,7 +113,9 @@ public enum KeyStorage {
     }
 
     private static func postChange() {
-        NotificationCenter.default.post(name: .sequesterKeysDidChange, object: nil)
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .sequesterKeysDidChange, object: nil)
+        }
     }
 
     /// Lists every item under the key service. An item whose metadata does
@@ -230,19 +232,27 @@ public enum AppAuthorizationStore {
     /// Cached because it is read on the signing hot path (once per request
     /// for a verified app with no per-key rule). This store is the only
     /// writer, so setState and remove keep the cache current.
-    public static func list() -> [AppAuthorization] {
+    public static func list() throws -> [AppAuthorization] {
         cacheLock.lock()
         defer { cacheLock.unlock() }
         if let cache {
             return cache
         }
-        let loaded = load()
+        let loaded = try load()
         cache = loaded
         return loaded
     }
 
     public static func state(for identity: String) -> AppState? {
-        list().first { $0.identity == identity }?.state
+        do {
+            return try list().first { $0.identity == identity }?.state
+        } catch {
+            // An unreadable store decides nothing: the app counts as
+            // unknown, so the request asks instead of every app being
+            // refused without a word.
+            Log.store.error("Could not load app authorizations: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }
 
     /// Drops the cache so the next list() re-reads the keychain. The cache
@@ -257,10 +267,10 @@ public enum AppAuthorizationStore {
     /// Records or updates an app's global standing and bumps its last-used
     /// timestamp. Serialized so a signature-thread write and a UI edit cannot
     /// clobber each other.
-    public static func setState(identity: String, displayName: String, state: AppState, now: Date) {
+    public static func setState(identity: String, displayName: String, state: AppState, now: Date) throws {
         mutationLock.lock()
         defer { mutationLock.unlock() }
-        var items = load()
+        var items = try load()
         if let index = items.firstIndex(where: { $0.identity == identity }) {
             items[index].state = state
             items[index].displayName = displayName
@@ -270,43 +280,52 @@ public enum AppAuthorizationStore {
                 identity: identity, displayName: displayName, state: state, firstSeen: now, lastUsed: now
             ))
         }
-        save(items)
+        try save(items)
         replaceCache(items)
         postChange()
     }
 
-    public static func remove(identity: String) {
+    public static func remove(identity: String) throws {
         mutationLock.lock()
         defer { mutationLock.unlock() }
-        var items = load()
+        var items = try load()
         let before = items.count
         items.removeAll { $0.identity == identity }
         guard items.count != before else { return }
-        save(items)
+        try save(items)
         replaceCache(items)
         postChange()
     }
 
-    private static func load() -> [AppAuthorization] {
+    private static func load() throws -> [AppAuthorization] {
         var query = baseQuery()
         query[kSecMatchLimit] = kSecMatchLimitOne
         query[kSecReturnData] = true
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return [] }
-        return (try? JSONDecoder().decode([AppAuthorization].self, from: data)) ?? []
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return try decode(status: status, data: result as? Data)
     }
 
-    private static func save(_ items: [AppAuthorization]) {
-        guard let data = try? JSONEncoder().encode(items) else { return }
+    static func decode(status: OSStatus, data: Data?) throws -> [AppAuthorization] {
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess else { throw KeychainError.status(status) }
+        guard let data, let items = try? JSONDecoder().decode([AppAuthorization].self, from: data) else {
+            throw KeychainError.corruptItem
+        }
+        return items
+    }
+
+    private static func save(_ items: [AppAuthorization]) throws {
+        let data = try JSONEncoder().encode(items)
         let update: [CFString: Any] = [kSecValueData: data]
-        let status = SecItemUpdate(baseQuery() as CFDictionary, update as CFDictionary)
+        var status = SecItemUpdate(baseQuery() as CFDictionary, update as CFDictionary)
         if status == errSecItemNotFound {
             var attributes = baseQuery()
             attributes[kSecValueData] = data
             attributes[kSecAttrLabel] = "Sequester: app authorizations"
-            SecItemAdd(attributes as CFDictionary, nil)
+            status = SecItemAdd(attributes as CFDictionary, nil)
         }
+        guard status == errSecSuccess else { throw KeychainError.status(status) }
     }
 
     private static func replaceCache(_ items: [AppAuthorization]) {
@@ -316,6 +335,8 @@ public enum AppAuthorizationStore {
     }
 
     private static func postChange() {
-        NotificationCenter.default.post(name: .sequesterAppsDidChange, object: nil)
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .sequesterAppsDidChange, object: nil)
+        }
     }
 }

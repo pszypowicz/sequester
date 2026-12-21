@@ -54,13 +54,14 @@ public struct DestinationRecord: Codable, Hashable, Sendable, Identifiable {
 
 /// What recording an observed binding chain did to the usage log.
 public enum DestinationObservation: Equatable, Sendable {
-    /// The chain was already listed; its counter and timestamp advanced.
+    /// The chain was already listed and used; its counter and timestamp
+    /// advanced.
     case updated
-    /// The chain was not listed and has been added as a neutral record, so
-    /// this is the key's first use of that destination.
+    /// This is the key's first use of the chain: it was added as a neutral
+    /// record, or it was listed with a standing and no use yet.
     case added
-    /// Nothing was recorded: the chain was unlisted and `createIfNew` was
-    /// not set, as for a request policy denied.
+    /// Nothing was recorded: the chain was unlisted, and either
+    /// `createIfNew` was not set or the key is locked.
     case skipped
 }
 
@@ -157,6 +158,45 @@ public struct KeyMetadata: Codable, Hashable, Sendable, Identifiable {
         self.notifications = notifications
         self.publicKey = publicKey
         self.createdAt = createdAt
+    }
+
+    /// Records a signature made for this chain: bumps the chain's counter
+    /// and timestamp when it is listed, or adds it as a neutral record. A
+    /// locked key gains no new chain, which covers a signature that was
+    /// already in flight when the key was locked.
+    @discardableResult
+    mutating func recordSignature(hops: [BindingHop], at now: Date) -> DestinationObservation {
+        if let index = destinations.firstIndex(where: { $0.hops == hops }) {
+            let firstUse = destinations[index].count == 0
+            destinations[index].lastUsed = now
+            destinations[index].count += 1
+            return firstUse ? .added : .updated
+        }
+        guard !locked else { return .skipped }
+        destinations.append(DestinationRecord(hops: hops, state: .neutral, firstSeen: now, lastUsed: now, count: 1))
+        return .added
+    }
+
+    /// Sets the standing chosen for this chain. A chain that is not listed
+    /// yet is added with no recorded use.
+    mutating func setStanding(_ state: DestinationState, forChain hops: [BindingHop], at now: Date) {
+        if let index = destinations.firstIndex(where: { $0.hops == hops }) {
+            destinations[index].state = state
+        } else {
+            destinations.append(DestinationRecord(hops: hops, state: state, firstSeen: now, lastUsed: now, count: 0))
+        }
+    }
+
+    /// Drops every branch rule that no remaining destination sits under.
+    /// The key's page draws a branch only from its destinations, so such a
+    /// rule would keep governing requests without appearing anywhere.
+    mutating func pruneOrphanedBranchRules() {
+        branchRules.removeAll { rule in
+            !destinations.contains { record in
+                record.hops.count > rule.hops.count
+                    && Array(record.hops.prefix(rule.hops.count)) == rule.hops
+            }
+        }
     }
 
     public var publicKeyBlob: Data {

@@ -47,12 +47,15 @@ public final class AuthorizationWindows: @unchecked Sendable {
     }
 
     /// Remembers an authenticated context for `seconds`. A duration of zero
-    /// or less remembers nothing, which is the default everywhere.
+    /// or less remembers nothing, which is the default everywhere. Passing
+    /// the context that the scope already holds keeps its deadline, so
+    /// reusing a tap never extends the window that the tap opened.
     public func remember(scope: String, context: LAContext, seconds: TimeInterval) {
         guard seconds > 0 else { return }
         lock.lock()
         defer { lock.unlock() }
-        if let existing = entries[scope], existing.context !== context {
+        if let existing = entries[scope] {
+            if existing.context === context { return }
             existing.context.invalidate()
         }
         entries[scope] = Entry(context: context, deadline: now() + UInt64(seconds * 1_000_000_000))
@@ -123,12 +126,15 @@ public enum AuthorizationScope {
     /// exact path, so a tap for a host says nothing about the same host
     /// reached another way.
     ///
-    /// Returns nil when no window may be opened: an unbound request has no
-    /// destination to scope to, and a chain with a forwarding hop is a
+    /// Returns nil when no window may be opened or reused: an unbound
+    /// request has no destination to scope to, a request whose signed data
+    /// does not carry the destination binding's session identifier could
+    /// be meant for any session, and a chain with a forwarding hop is a
     /// request arriving from a remote host, where the Touch ID prompt is
     /// the last human gate and must not be skipped.
-    public static func key(_ name: String, bindingChain: [BindingHop]) -> String? {
-        guard !bindingChain.isEmpty else { return nil }
+    public static func key(_ name: String, bindingChain: [BindingHop],
+                           destinationBound: Bool) -> String? {
+        guard destinationBound, !bindingChain.isEmpty else { return nil }
         guard !bindingChain.contains(where: { $0.forwarding }) else { return nil }
         return "key:\(name):\(DestinationRecord.bindingChainID(bindingChain))"
     }

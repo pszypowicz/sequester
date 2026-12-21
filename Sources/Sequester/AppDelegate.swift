@@ -19,7 +19,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         EnclaveKeyStore.syncPublicKeyFiles()
+        EnclaveKeyStore.pruneOrphanedBranchRules()
         AuthorizationWindows.shared.startObservingLock()
+        for name in ["com.apple.screenIsLocked", "com.apple.sessionDidMoveOffConsole"] {
+            _ = DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name(name), object: nil, queue: nil
+            ) { _ in
+                SecretsGraceWindows.shared.reset()
+            }
+        }
         let agent = Agent(approver: DialogApprover(), notifier: NotificationNotifier())
         let server = MessageServer(socketPath: SequesterPaths.socketURL.path,
                                    service: AgentService(agent: agent))

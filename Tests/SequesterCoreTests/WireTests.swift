@@ -201,6 +201,44 @@ import CryptoKit
         #expect(session.bindings.isEmpty)
     }
 
+    private func bind(_ agent: Agent, _ session: AgentSession, hostKey: Curve25519.Signing.PrivateKey,
+                      sessionID: Data, forwarding: Bool) async throws -> Data {
+        await agent.handle(
+            message: sessionBindMessage(hostKey: hostKey, sessionID: sessionID,
+                                        signature: try hostKey.signature(for: sessionID), forwarding: forwarding),
+            session: session
+        )
+    }
+
+    @Test func bindAfterAnAuthenticationBindIsRejected() async throws {
+        let agent = Agent(approver: DenyAll())
+        let session = makeSession()
+        let github = Curve25519.Signing.PrivateKey()
+        let other = Curve25519.Signing.PrivateKey()
+        #expect(try await bind(agent, session, hostKey: github, sessionID: Data(repeating: 1, count: 32), forwarding: false) == Data([6]))
+        #expect(try await bind(agent, session, hostKey: other, sessionID: Data(repeating: 2, count: 32), forwarding: true) == Data([5]))
+        #expect(session.bindings.count == 1)
+    }
+
+    @Test func rebindingTheSameForwardingSessionIsANoOp() async throws {
+        let agent = Agent(approver: DenyAll())
+        let session = makeSession()
+        let vm1 = Curve25519.Signing.PrivateKey()
+        let sessionID = Data(repeating: 3, count: 32)
+        #expect(try await bind(agent, session, hostKey: vm1, sessionID: sessionID, forwarding: true) == Data([6]))
+        #expect(try await bind(agent, session, hostKey: vm1, sessionID: sessionID, forwarding: true) == Data([6]))
+        #expect(session.bindings.count == 1)
+    }
+
+    @Test func aSessionIDBoundToAnotherHostKeyIsRejected() async throws {
+        let agent = Agent(approver: DenyAll())
+        let session = makeSession()
+        let sessionID = Data(repeating: 4, count: 32)
+        #expect(try await bind(agent, session, hostKey: Curve25519.Signing.PrivateKey(), sessionID: sessionID, forwarding: true) == Data([6]))
+        #expect(try await bind(agent, session, hostKey: Curve25519.Signing.PrivateKey(), sessionID: sessionID, forwarding: true) == Data([5]))
+        #expect(session.bindings.count == 1)
+    }
+
     @Test func unsupportedExtensionFails() async {
         let agent = Agent(approver: DenyAll())
         var payload = Data([27])
@@ -403,6 +441,29 @@ import CryptoKit
         #expect(PolicyEngine.evaluate(key: key, bindingChain: [vm2, github], appStanding: .allowed, trust: .applePlatform) == .allow)
     }
 
+    @Test func forgettingTheLastDestinationUnderABranchDropsItsRule() {
+        var key = makeKey(
+            destinations: [record([vm1, github], .neutral), record([vm2, github], .neutral)],
+            rules: [BranchRule(hops: [vm1], state: .approved), BranchRule(hops: [vm2], state: .blocked)]
+        )
+        key.destinations.removeAll { $0.hops == [vm1, github] }
+        key.pruneOrphanedBranchRules()
+        #expect(key.branchRules == [BranchRule(hops: [vm2], state: .blocked)])
+        #expect(PolicyEngine.evaluate(key: key, bindingChain: [vm1, github], appStanding: .allowed, trust: .applePlatform) == .ask)
+    }
+
+    @Test func lockDeniesAnUnknownDestinationUnderAnApprovedBranch() {
+        let gitlab = BindingHop(fingerprint: "SHA256:gl", algorithm: "ssh-ed25519", forwarding: false)
+        var key = makeKey(
+            destinations: [record([vm2, github], .neutral)],
+            rules: [BranchRule(hops: [vm2], state: .approved)]
+        )
+        key.locked = true
+        #expect(PolicyEngine.evaluate(key: key, bindingChain: [vm2, gitlab], appStanding: .allowed, trust: .applePlatform) == .deny)
+        // A destination already on the list keeps its branch approval.
+        #expect(PolicyEngine.evaluate(key: key, bindingChain: [vm2, github], appStanding: .allowed, trust: .applePlatform) == .allow)
+    }
+
     @Test func approveAllSignsUnblockedIncludingForwarded() {
         var key = makeKey()
         key.approveAll = true
@@ -522,5 +583,83 @@ import CryptoKit
         sigBlob.append(SSHWire.lengthPrefixed(signature))
 
         #expect(!HostKeyVerifier.verify(hostKey: hostKey, signature: sigBlob, over: message))
+    }
+
+    private func p256Binding(curve: String = "nistp256", sigType: String = "ecdsa-sha2-nistp256",
+                             message: Data) throws -> (hostKey: Data, signature: Data) {
+        let key = P256.Signing.PrivateKey()
+        let raw = try key.signature(for: message).rawRepresentation
+        var hostKey = SSHWire.lengthPrefixed("ecdsa-sha2-nistp256")
+        hostKey.append(SSHWire.lengthPrefixed(curve))
+        hostKey.append(SSHWire.lengthPrefixed(key.publicKey.x963Representation))
+        var inner = SSHWire.lengthPrefixed(SSHWire.mpint(fixedWidthPositive: Data(raw.prefix(32))))
+        inner.append(SSHWire.lengthPrefixed(SSHWire.mpint(fixedWidthPositive: Data(raw.suffix(32)))))
+        var sigBlob = SSHWire.lengthPrefixed(sigType)
+        sigBlob.append(SSHWire.lengthPrefixed(inner))
+        return (hostKey, sigBlob)
+    }
+
+    @Test func ecdsaSignatureTypeMustMatchTheKey() throws {
+        let message = Data("session".utf8)
+        let binding = try p256Binding(sigType: "ecdsa-sha2-nistp384", message: message)
+        #expect(!HostKeyVerifier.verify(hostKey: binding.hostKey, signature: binding.signature, over: message))
+    }
+
+    @Test func ecdsaCurveIdentifierMustMatchTheKey() throws {
+        let message = Data("session".utf8)
+        let binding = try p256Binding(curve: "nistp384", message: message)
+        #expect(!HostKeyVerifier.verify(hostKey: binding.hostKey, signature: binding.signature, over: message))
+    }
+
+    @Test func trailingBytesAreRejected() throws {
+        let message = Data("session".utf8)
+        let binding = try p256Binding(message: message)
+        #expect(HostKeyVerifier.verify(hostKey: binding.hostKey, signature: binding.signature, over: message))
+        #expect(!HostKeyVerifier.verify(hostKey: binding.hostKey + Data([0]), signature: binding.signature, over: message))
+        #expect(!HostKeyVerifier.verify(hostKey: binding.hostKey, signature: binding.signature + Data([0]), over: message))
+    }
+
+    /// Converts a Security RSA public key (PKCS#1 DER) into an ssh-rsa blob.
+    private func rsaHostKey(_ publicKey: SecKey) throws -> Data {
+        let der = try #require(SecKeyCopyExternalRepresentation(publicKey, nil)) as Data
+        var bytes = ArraySlice([UInt8](der))
+        func length() -> Int {
+            let first = bytes.removeFirst()
+            guard first & 0x80 != 0 else { return Int(first) }
+            var value = 0
+            for _ in 0..<Int(first & 0x7f) { value = value << 8 | Int(bytes.removeFirst()) }
+            return value
+        }
+        func integer() -> Data {
+            _ = bytes.removeFirst()
+            let count = length()
+            defer { bytes.removeFirst(count) }
+            return Data(bytes.prefix(count))
+        }
+        _ = bytes.removeFirst()
+        _ = length()
+        let n = integer()
+        let e = integer()
+        var blob = SSHWire.lengthPrefixed("ssh-rsa")
+        blob.append(SSHWire.lengthPrefixed(e))
+        blob.append(SSHWire.lengthPrefixed(n))
+        return blob
+    }
+
+    @Test func rsaAcceptsKnownSignatureTypesOnly() throws {
+        let attributes: [CFString: Any] = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2048]
+        let privateKey = try #require(SecKeyCreateRandomKey(attributes as CFDictionary, nil))
+        let hostKey = try rsaHostKey(try #require(SecKeyCopyPublicKey(privateKey)))
+        let message = Data("session".utf8)
+        let signature = try #require(SecKeyCreateSignature(
+            privateKey, .rsaSignatureMessagePKCS1v15SHA1, message as CFData, nil)) as Data
+        func blob(_ type: String) -> Data {
+            var sigBlob = SSHWire.lengthPrefixed(type)
+            sigBlob.append(SSHWire.lengthPrefixed(signature))
+            return sigBlob
+        }
+        #expect(HostKeyVerifier.verify(hostKey: hostKey, signature: blob("ssh-rsa"), over: message))
+        // An unknown type must not fall back to SHA-1.
+        #expect(!HostKeyVerifier.verify(hostKey: hostKey, signature: blob("rsa-sha2-999"), over: message))
     }
 }

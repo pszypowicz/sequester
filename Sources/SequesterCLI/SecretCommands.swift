@@ -29,7 +29,7 @@ struct SecretSet: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "set",
         abstract: "Create a profile or set variable values.",
-        discussion: "Values are prompted on the terminal with echo off; they never appear on the command line. The --prompt and --no-export flags apply only when the profile is created and are permanent."
+        discussion: "Sequester prompts for values with terminal echo off. Use --prompt and --no-export only when creating a profile. The confirmation tier is permanent. You can change the export setting in the app."
     )
 
     @Argument(help: "Profile name.")
@@ -71,8 +71,10 @@ struct SecretSet: ParsableCommand {
             let response = try SecretsClient()
                 .send(SecretsRequest(op: .set, profile: profile, values: values, create: create))
                 .unwrap()
-            let variables = response.variables ?? []
-            if response.created == true {
+            guard let variables = response.variables, let created = response.created else {
+                throw CLIError.local("Malformed response from Sequester.")
+            }
+            if created {
                 printError("Created profile \(profile) (\(variables.count) variable\(variables.count == 1 ? "" : "s")).")
             } else {
                 printError("Updated profile \(profile) (now: \(variables.joined(separator: ", "))).")
@@ -93,7 +95,9 @@ struct SecretList: ParsableCommand {
     func run() throws {
         do {
             let response = try SecretsClient().send(SecretsRequest(op: .list)).unwrap()
-            let profiles = response.profiles ?? []
+            guard let profiles = response.profiles else {
+                throw CLIError.local("Malformed response from Sequester.")
+            }
             guard !profiles.isEmpty else {
                 printError("No profiles. Create one with: sequester secret set <profile> KEY")
                 return

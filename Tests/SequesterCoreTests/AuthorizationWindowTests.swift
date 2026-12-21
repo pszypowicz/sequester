@@ -13,34 +13,41 @@ import LocalAuthentication
     }
 
     @Test func localChainGetsAScope() {
-        #expect(AuthorizationScope.key("work", bindingChain: [hop("SHA256:gh")]) != nil)
+        #expect(AuthorizationScope.key("work", bindingChain: [hop("SHA256:gh")], destinationBound: true) != nil)
     }
 
     @Test func chainsAreScopedSeparately() {
-        let direct = AuthorizationScope.key("work", bindingChain: [hop("SHA256:gh")])
-        let viaHost = AuthorizationScope.key("work", bindingChain: [hop("SHA256:vm"), hop("SHA256:gh")])
+        let direct = AuthorizationScope.key("work", bindingChain: [hop("SHA256:gh")], destinationBound: true)
+        let viaHost = AuthorizationScope.key("work", bindingChain: [hop("SHA256:vm"), hop("SHA256:gh")], destinationBound: true)
         #expect(direct != viaHost)
     }
 
     @Test func keysAreScopedSeparately() {
-        #expect(AuthorizationScope.key("work", bindingChain: [hop("SHA256:gh")])
-                != AuthorizationScope.key("personal", bindingChain: [hop("SHA256:gh")]))
+        #expect(AuthorizationScope.key("work", bindingChain: [hop("SHA256:gh")], destinationBound: true)
+                != AuthorizationScope.key("personal", bindingChain: [hop("SHA256:gh")], destinationBound: true))
     }
 
     @Test func forwardedChainsNeverGetAScope() {
         // A request arriving through a forwarding hop comes from a remote
         // host, where the Touch ID prompt is the last human gate.
         #expect(AuthorizationScope.key("work", bindingChain: [hop("SHA256:vm", forwarding: true),
-                                                             hop("SHA256:gh")]) == nil)
-        #expect(AuthorizationScope.key("work", bindingChain: [hop("SHA256:gh", forwarding: true)]) == nil)
+                                                             hop("SHA256:gh")], destinationBound: true) == nil)
+        #expect(AuthorizationScope.key("work", bindingChain: [hop("SHA256:gh", forwarding: true)], destinationBound: true) == nil)
     }
 
     @Test func unboundRequestsNeverGetAScope() {
-        #expect(AuthorizationScope.key("work", bindingChain: []) == nil)
+        #expect(AuthorizationScope.key("work", bindingChain: [], destinationBound: true) == nil)
+    }
+
+    @Test func requestsNotBoundToTheirDestinationNeverGetAScope() {
+        // The signed data must carry the destination binding's session
+        // identifier, or a tap for github would cover a signature meant
+        // for any other session.
+        #expect(AuthorizationScope.key("work", bindingChain: [hop("SHA256:gh")], destinationBound: false) == nil)
     }
 
     @Test func prefixesCoverTheirOwnCredential() {
-        let scope = AuthorizationScope.key("work", bindingChain: [hop("SHA256:gh")])
+        let scope = AuthorizationScope.key("work", bindingChain: [hop("SHA256:gh")], destinationBound: true)
         #expect(scope?.hasPrefix(AuthorizationScope.keyPrefix("work")) == true)
         #expect(scope?.hasPrefix(AuthorizationScope.keyPrefix("personal")) == false)
         #expect(AuthorizationScope.profile("deploy").hasPrefix(AuthorizationScope.profilePrefix("deploy")))
@@ -82,6 +89,28 @@ import LocalAuthentication
         #expect(store.existing(scope: "a") != nil)
         clock.advance(seconds: 2)
         #expect(store.existing(scope: "a") == nil)
+    }
+
+    @Test func reusingAContextKeepsItsDeadline() {
+        let clock = Clock()
+        let store = windows { clock.nanos }
+        let context = LAContext()
+        store.remember(scope: "a", context: context, seconds: 60)
+        clock.advance(seconds: 45)
+        store.remember(scope: "a", context: context, seconds: 60)
+        clock.advance(seconds: 20)
+        #expect(store.existing(scope: "a") == nil)
+    }
+
+    @Test func aFreshTapStartsANewWindow() {
+        let clock = Clock()
+        let store = windows { clock.nanos }
+        store.remember(scope: "a", context: LAContext(), seconds: 60)
+        clock.advance(seconds: 45)
+        let fresh = LAContext()
+        store.remember(scope: "a", context: fresh, seconds: 60)
+        clock.advance(seconds: 20)
+        #expect(store.existing(scope: "a") === fresh)
     }
 
     @Test func scopesDoNotBleed() {

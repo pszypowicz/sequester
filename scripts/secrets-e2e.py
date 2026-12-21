@@ -62,9 +62,15 @@ def read_response(sock: socket.socket) -> dict:
     return json.loads(body)
 
 
+def reply_summary(reply: dict) -> str:
+    values = reply.get("values")
+    names = sorted(values) if isinstance(values, dict) else []
+    return f"error={reply.get('error')}, variables={names}"
+
+
 def expect_error(reply: dict, code: str, label: str) -> None:
     if reply.get("ok") is not False or reply.get("error") != code:
-        sys.exit(f"FAIL {label}: expected error {code}, got {reply}")
+        sys.exit(f"FAIL {label}: expected error {code}, got {reply_summary(reply)}")
 
 
 def main() -> None:
@@ -83,21 +89,21 @@ def main() -> None:
 
     reply = roundtrip(sock, {"v": 1, "op": "list"})
     if not reply.get("ok"):
-        sys.exit(f"FAIL list: {reply}")
+        sys.exit(f"FAIL list: {reply_summary(reply)}")
     profiles = {p["name"]: p for p in reply.get("profiles", [])}
     for name in (args.profile, args.noexport_profile):
         if name not in profiles:
             sys.exit(f"FAIL list: profile {name} not found; create it with --selftest-create-profile")
     entry = profiles[args.profile]
     if entry["tier"] != "noPrompt" or entry["variables"] != sorted(EXPECTED_VALUES):
-        sys.exit(f"FAIL list: unexpected test profile entry {entry}")
+        sys.exit(f"FAIL list: unexpected test profile variables {entry.get('variables')}")
     if profiles[args.noexport_profile]["exportDisabled"] is not True:
         sys.exit(f"FAIL list: {args.noexport_profile} should be export-disabled")
     print(f"OK list ({len(profiles)} profiles)")
 
     reply = roundtrip(sock, {"v": 1, "op": "get", "profile": args.profile, "purpose": "exec"})
     if not reply.get("ok") or reply.get("values") != EXPECTED_VALUES:
-        sys.exit(f"FAIL get: {reply}")
+        sys.exit(f"FAIL get: {reply_summary(reply)}")
     print("OK get (exec, silent on the no-prompt tier)")
 
     reply = roundtrip(sock, {"v": 1, "op": "get", "profile": args.noexport_profile,

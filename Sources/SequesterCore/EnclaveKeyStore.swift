@@ -203,33 +203,33 @@ public enum EnclaveKeyStore {
         return metadata
     }
 
-    /// Updates the usage log for an observed binding chain: bumps counters for a
-    /// path that is already listed, and adds a neutral record for a new one
-    /// only when `createIfNew` is set. A denied request for an unknown
-    /// destination passes `createIfNew: false`, so a locked key or a probe
-    /// cannot grow the destinations list. Best effort, the signing flow must
-    /// not fail on bookkeeping.
+    /// Updates the usage log after a signature for a binding chain: bumps
+    /// counters for a path that is already listed, and adds a neutral
+    /// record for a new one only when `createIfNew` is set. The agent calls
+    /// this only once a signature succeeded, so a refused or failed request
+    /// cannot grow the destinations list. Best effort, the signing flow
+    /// must not fail on bookkeeping.
     @discardableResult
     public static func recordObservation(name: String, hops: [BindingHop], createIfNew: Bool) -> DestinationObservation {
         guard !hops.isEmpty else { return .skipped }
         var observation = DestinationObservation.skipped
         _ = try? KeyStorage.mutate(name: name) { m in
-            let now = Date()
-            if let index = m.destinations.firstIndex(where: { $0.hops == hops }) {
-                m.destinations[index].lastUsed = now
-                m.destinations[index].count += 1
-                observation = .updated
-            } else if createIfNew {
-                m.destinations.append(DestinationRecord(
-                    hops: hops, state: .neutral, firstSeen: now, lastUsed: now, count: 1
-                ))
-                observation = .added
-            } else {
-                return false
-            }
-            return true
+            guard createIfNew || m.destinations.contains(where: { $0.hops == hops }) else { return false }
+            observation = m.recordSignature(hops: hops, at: Date())
+            return observation != .skipped
         }
         return observation
+    }
+
+    /// Sets the standing chosen for a binding chain from an approval
+    /// dialog, adding the chain when it is not listed yet.
+    public static func setDestinationState(name: String, hops: [BindingHop], state: DestinationState) {
+        guard !hops.isEmpty else { return }
+        _ = try? KeyStorage.mutate(name: name) { m in
+            m.setStanding(state, forChain: hops, at: Date())
+            return true
+        }
+        Log.store.log("Set destination \(DestinationRecord.bindingChainID(hops), privacy: .public) of \(name, privacy: .public) to \(state.rawValue, privacy: .public)")
     }
 
     public static func setDestinationState(name: String, id: String, state: DestinationState) {
@@ -245,13 +245,16 @@ public enum EnclaveKeyStore {
         _ = try? KeyStorage.mutate(name: name) { m in
             let before = m.destinations.count
             m.destinations.removeAll { $0.id == id }
-            return m.destinations.count != before
+            guard m.destinations.count != before else { return false }
+            m.pruneOrphanedBranchRules()
+            return true
         }
         Log.store.log("Removed destination \(id, privacy: .public) of \(name, privacy: .public)")
     }
 
     /// Forgets every observed path whose binding chain starts with these hops, i.e.
-    /// the whole subtree rooted at a hop.
+    /// the whole subtree rooted at a hop, along with the branch rules that
+    /// no remaining path sits under.
     public static func removeDestinationsUnder(name: String, prefix: [BindingHop]) {
         guard !prefix.isEmpty else { return }
         _ = try? KeyStorage.mutate(name: name) { m in
@@ -259,7 +262,9 @@ public enum EnclaveKeyStore {
             m.destinations.removeAll { record in
                 record.hops.count >= prefix.count && Array(record.hops.prefix(prefix.count)) == prefix
             }
-            return m.destinations.count != before
+            guard m.destinations.count != before else { return false }
+            m.pruneOrphanedBranchRules()
+            return true
         }
         Log.store.log("Removed destinations under \(DestinationRecord.bindingChainID(prefix), privacy: .public) of \(name, privacy: .public)")
     }
@@ -381,6 +386,23 @@ public enum EnclaveKeyStore {
         // of 0644 would break the very ssh config this file exists for.
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         Log.store.debug("Wrote \(url.path, privacy: .public)")
+    }
+
+    /// Drops, for every key, the branch rules that no destination sits
+    /// under. Removing destinations prunes these as it goes, but a key
+    /// written by 0.2.9 or earlier can still carry one, and the key page
+    /// would never show it.
+    public static func pruneOrphanedBranchRules() {
+        for key in list() {
+            _ = try? KeyStorage.mutate(name: key.name) { m in
+                let before = m.branchRules.count
+                m.pruneOrphanedBranchRules()
+                let dropped = before - m.branchRules.count
+                guard dropped > 0 else { return false }
+                Log.store.log("Dropped \(dropped, privacy: .public) branch rules with no destinations from \(key.name, privacy: .public)")
+                return true
+            }
+        }
     }
 
     /// Reconciles the key directory with the keychain: every key gets its

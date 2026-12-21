@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "sequester",
   "description": "Work on a Mac where Sequester holds the SSH keys and API tokens: load secrets profiles into one command's environment without exposing values, and handle SSH and secrets approvals that need the user in person.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": {
     "name": "Przemek Szypowicz"
   },

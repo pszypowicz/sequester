@@ -38,6 +38,16 @@ public final class AgentSession: @unchecked Sendable {
     }
 }
 
+/// Classifies how the user took part in a signature.
+enum SigningInteraction {
+    /// True when the signature happened with no user interaction at all:
+    /// no app dialog, and on a Touch ID key, a reused tap in place of a
+    /// fresh Enclave prompt.
+    static func silent(dialogShown: Bool, authRequired: Bool, reusedAuthorization: Bool) -> Bool {
+        !dialogShown && (!authRequired || reusedAuthorization)
+    }
+}
+
 /// The facts of a signature request presented for confirmation.
 public struct ApprovalRequest: Sendable {
     public let keyName: String
@@ -176,31 +186,30 @@ public struct Agent: Sendable {
         let outcome = PolicyEngine.outcome(key: key, bindingChain: bindingChain,
                                            appStanding: appStanding, trust: session.provenance.trust)
         var decision = outcome.decision
-        // A silent allow is only trustworthy when the signature is tied to
-        // the destination that was actually bound. Without that tie a
-        // verified binding for one session could be reused to authorize a
-        // signature for another, so downgrade to asking.
-        if decision == .allow && !destinationBound(session: session, dataToSign: dataToSign) {
+        // A silent allow, and a remembered tap, are only trustworthy when
+        // the signature is tied to the destination that was actually bound.
+        // Without that tie a verified binding for one session could be
+        // reused to authorize a signature for another, so downgrade to
+        // asking, and keep the request out of any window.
+        let bound = destinationBound(session: session, dataToSign: dataToSign)
+        if decision == .allow && !bound {
             Log.agent.log("Downgrading allow to ask for \(key.name, privacy: .public): request not bound to the destination session")
             decision = .ask
         }
 
-        // Bump an already-listed destination, but only add a new one when
-        // the request was not denied, so a denied probe (a locked key, a
-        // blocked forwarded path) cannot grow the destinations list; the
-        // refusal lives in the log instead.
-        var firstUse = false
-        if !bindingChain.isEmpty {
-            let observation = EnclaveKeyStore.recordObservation(name: key.name, hops: bindingChain, createIfNew: decision != .deny)
-            firstUse = observation == .added
-            if observation == .skipped, let destination = bindingChain.last {
-                Log.agent.log("Refused signature for \(destination.fingerprint, privacy: .public) with \(key.name, privacy: .public); denied by policy, not added to destinations")
-            }
-        }
+        // The destinations list grows only after a signature succeeds, so a
+        // refused or canceled probe cannot add to it. The refusal lives in
+        // the log instead.
+        let known = key.destinations.contains { $0.hops == bindingChain }
         Log.agent.log("Sign request: key \(key.name, privacy: .public), requester \(session.provenance.displayName, privacy: .public) (pid \(session.provenance.pid, privacy: .public)), trust \(String(describing: session.provenance.trust), privacy: .public), app \(String(describing: appStanding), privacy: .public), chain \(DestinationRecord.bindingChainID(bindingChain), privacy: .public), decision \(String(describing: decision), privacy: .public)")
 
+        var dialogShown = false
+        var rememberApproval = false
         switch decision {
         case .deny:
+            if !known, let destination = bindingChain.last {
+                Log.agent.log("Refused signature for \(destination.fingerprint, privacy: .public) with \(key.name, privacy: .public); denied by policy, not added to destinations")
+            }
             if let reason = outcome.denialReason {
                 notifier?.denied(keyName: key.name, authRequired: key.authRequired,
                                  requester: session.provenance.displayName,
@@ -217,6 +226,7 @@ public struct Agent: Sendable {
             // the app is authorized they go straight to the Enclave prompt,
             // which carries the request context in its reason string.
             if !key.authRequired || appStanding == .unknown {
+                dialogShown = true
                 let approval = await approver.approve(ApprovalRequest(
                     keyName: key.name,
                     provenance: session.provenance,
@@ -231,12 +241,15 @@ public struct Agent: Sendable {
                 // "Don't ask again" applies to either choice: allow remembers
                 // as approved, deny remembers as blocked, which lets one
                 // dialog end a stream of requests.
+                // A remembered block applies at once. A remembered approval
+                // waits for the signature to succeed, so a failed signature
+                // leaves no approved destination behind.
                 if approval.remember, !bindingChain.isEmpty {
-                    EnclaveKeyStore.setDestinationState(
-                        name: key.name,
-                        id: DestinationRecord.bindingChainID(bindingChain),
-                        state: approval.allowed ? .approved : .blocked
-                    )
+                    if approval.allowed {
+                        rememberApproval = true
+                    } else {
+                        EnclaveKeyStore.setDestinationState(name: key.name, hops: bindingChain, state: .blocked)
+                    }
                 }
                 guard approval.allowed else {
                     Log.agent.log("Denied signature with \(key.name, privacy: .public) for \(session.provenance.displayName, privacy: .public)")
@@ -250,11 +263,18 @@ public struct Agent: Sendable {
                 name: key.name,
                 data: dataToSign,
                 reason: signReason(key: key, session: session, bindingChain: bindingChain),
-                windowScope: AuthorizationScope.key(key.name, bindingChain: bindingChain)
+                windowScope: AuthorizationScope.key(key.name, bindingChain: bindingChain,
+                                                    destinationBound: bound)
             )
             let raw = signed.signature
             Log.agent.log("Signed with \(key.name, privacy: .public) for \(session.provenance.displayName, privacy: .public)")
-            let silent = decision == .allow && (!key.authRequired || signed.reusedAuthorization)
+            if rememberApproval {
+                EnclaveKeyStore.setDestinationState(name: key.name, hops: bindingChain, state: .approved)
+            }
+            let firstUse = !bindingChain.isEmpty
+                && EnclaveKeyStore.recordObservation(name: key.name, hops: bindingChain, createIfNew: true) == .added
+            let silent = SigningInteraction.silent(dialogShown: dialogShown, authRequired: key.authRequired,
+                                                   reusedAuthorization: signed.reusedAuthorization)
             notifier?.signed(keyName: key.name, authRequired: key.authRequired,
                              bindingChain: bindingChain, silent: silent,
                              reusedAuthorization: signed.reusedAuthorization,
@@ -274,7 +294,14 @@ public struct Agent: Sendable {
     /// silent signature requires it to match the destination binding, so a
     /// binding captured for one session cannot authorize another.
     private func destinationBound(session: AgentSession, dataToSign: Data) -> Bool {
-        guard let destination = session.bindings.last else { return false }
+        Self.isDestinationBound(bindings: session.bindings, dataToSign: dataToSign)
+    }
+
+    /// True when the last binding was made for authentication and the
+    /// signed data begins with that binding's session identifier. A chain
+    /// that ends on a forwarding hop has no destination to bind to.
+    static func isDestinationBound(bindings: [SessionBinding], dataToSign: Data) -> Bool {
+        guard let destination = bindings.last, !destination.isForwarding else { return false }
         var reader = SSHWireReader(dataToSign)
         guard let signedSessionID = try? reader.readString() else { return false }
         return signedSessionID == destination.sessionID
@@ -348,6 +375,19 @@ public struct Agent: Sendable {
             isForwarding: forwardingByte != 0,
             sessionID: sessionID
         )
+        // The ordering rules ssh-agent enforces. A connection bound for
+        // authentication is complete, so any later bind on it is refused.
+        // A session identifier binds once: repeating the same binding is a
+        // no-op, and binding it to another host key or direction is refused.
+        if let last = session.bindings.last, !last.isForwarding {
+            Log.agent.log("Rejected session-bind after an authentication binding, requester \(session.provenance.displayName, privacy: .public)")
+            return Response.failure
+        }
+        if let earlier = session.bindings.first(where: { $0.sessionID == sessionID }) {
+            if earlier == binding { return Response.success }
+            Log.agent.log("Rejected session-bind reusing a session identifier for \(fingerprint, privacy: .public), requester \(session.provenance.displayName, privacy: .public)")
+            return Response.failure
+        }
         session.bindings.append(binding)
         Log.agent.log("Session bound to \(binding.hostKeyFingerprint, privacy: .public) (\(binding.hostKeyAlgorithm, privacy: .public)), forwarding \(binding.isForwarding, privacy: .public), requester \(session.provenance.displayName, privacy: .public)")
         return Response.success
