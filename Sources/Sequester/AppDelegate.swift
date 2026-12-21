@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         EnclaveKeyStore.syncPublicKeyFiles()
+        EnclaveKeyStore.pruneOrphanedBranchRules()
         AuthorizationWindows.shared.startObservingLock()
         for name in ["com.apple.screenIsLocked", "com.apple.sessionDidMoveOffConsole"] {
             _ = DistributedNotificationCenter.default().addObserver(

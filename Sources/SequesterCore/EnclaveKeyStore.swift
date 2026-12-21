@@ -388,6 +388,23 @@ public enum EnclaveKeyStore {
         Log.store.debug("Wrote \(url.path, privacy: .public)")
     }
 
+    /// Drops, for every key, the branch rules that no destination sits
+    /// under. Removing destinations prunes these as it goes, but a key
+    /// written by 0.2.9 or earlier can still carry one, and the key page
+    /// would never show it.
+    public static func pruneOrphanedBranchRules() {
+        for key in list() {
+            _ = try? KeyStorage.mutate(name: key.name) { m in
+                let before = m.branchRules.count
+                m.pruneOrphanedBranchRules()
+                let dropped = before - m.branchRules.count
+                guard dropped > 0 else { return false }
+                Log.store.log("Dropped \(dropped, privacy: .public) branch rules with no destinations from \(key.name, privacy: .public)")
+                return true
+            }
+        }
+    }
+
     /// Reconciles the key directory with the keychain: every key gets its
     /// current .pub file (content includes the comment, which follows the
     /// name), and .pub files with no matching key are removed. The
