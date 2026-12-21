@@ -84,6 +84,28 @@ import LocalAuthentication
         #expect(store.existing(scope: "a") == nil)
     }
 
+    @Test func reusingAContextKeepsItsDeadline() {
+        let clock = Clock()
+        let store = windows { clock.nanos }
+        let context = LAContext()
+        store.remember(scope: "a", context: context, seconds: 60)
+        clock.advance(seconds: 45)
+        store.remember(scope: "a", context: context, seconds: 60)
+        clock.advance(seconds: 20)
+        #expect(store.existing(scope: "a") == nil)
+    }
+
+    @Test func aFreshTapStartsANewWindow() {
+        let clock = Clock()
+        let store = windows { clock.nanos }
+        store.remember(scope: "a", context: LAContext(), seconds: 60)
+        clock.advance(seconds: 45)
+        let fresh = LAContext()
+        store.remember(scope: "a", context: fresh, seconds: 60)
+        clock.advance(seconds: 20)
+        #expect(store.existing(scope: "a") === fresh)
+    }
+
     @Test func scopesDoNotBleed() {
         let clock = Clock()
         let store = windows { clock.nanos }

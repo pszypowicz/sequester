@@ -47,12 +47,15 @@ public final class AuthorizationWindows: @unchecked Sendable {
     }
 
     /// Remembers an authenticated context for `seconds`. A duration of zero
-    /// or less remembers nothing, which is the default everywhere.
+    /// or less remembers nothing, which is the default everywhere. Passing
+    /// the context that the scope already holds keeps its deadline, so
+    /// reusing a tap never extends the window that the tap opened.
     public func remember(scope: String, context: LAContext, seconds: TimeInterval) {
         guard seconds > 0 else { return }
         lock.lock()
         defer { lock.unlock() }
-        if let existing = entries[scope], existing.context !== context {
+        if let existing = entries[scope] {
+            if existing.context === context { return }
             existing.context.invalidate()
         }
         entries[scope] = Entry(context: context, deadline: now() + UInt64(seconds * 1_000_000_000))
