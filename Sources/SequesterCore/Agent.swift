@@ -176,11 +176,13 @@ public struct Agent: Sendable {
         let outcome = PolicyEngine.outcome(key: key, bindingChain: bindingChain,
                                            appStanding: appStanding, trust: session.provenance.trust)
         var decision = outcome.decision
-        // A silent allow is only trustworthy when the signature is tied to
-        // the destination that was actually bound. Without that tie a
-        // verified binding for one session could be reused to authorize a
-        // signature for another, so downgrade to asking.
-        if decision == .allow && !destinationBound(session: session, dataToSign: dataToSign) {
+        // A silent allow, and a remembered tap, are only trustworthy when
+        // the signature is tied to the destination that was actually bound.
+        // Without that tie a verified binding for one session could be
+        // reused to authorize a signature for another, so downgrade to
+        // asking, and keep the request out of any window.
+        let bound = destinationBound(session: session, dataToSign: dataToSign)
+        if decision == .allow && !bound {
             Log.agent.log("Downgrading allow to ask for \(key.name, privacy: .public): request not bound to the destination session")
             decision = .ask
         }
@@ -250,7 +252,8 @@ public struct Agent: Sendable {
                 name: key.name,
                 data: dataToSign,
                 reason: signReason(key: key, session: session, bindingChain: bindingChain),
-                windowScope: AuthorizationScope.key(key.name, bindingChain: bindingChain)
+                windowScope: AuthorizationScope.key(key.name, bindingChain: bindingChain,
+                                                    destinationBound: bound)
             )
             let raw = signed.signature
             Log.agent.log("Signed with \(key.name, privacy: .public) for \(session.provenance.displayName, privacy: .public)")
