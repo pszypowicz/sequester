@@ -54,6 +54,29 @@ import Darwin
         #expect(readByte(client) == 0)
     }
 
+    @Test func aTrickledMessageIsClosedAtItsDeadline() {
+        let (server, client) = socketPair()
+        var noSigpipe: Int32 = 1
+        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSigpipe, socklen_t(MemoryLayout<Int32>.size))
+        serve(server, idle: 60, frame: 0.3)
+        send(client, [0, 0, 0, 100])
+        // One byte every 0.1 seconds stays inside any single read's limit.
+        let writerDone = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            defer { writerDone.signal() }
+            for _ in 0..<30 {
+                usleep(100_000)
+                var byte: UInt8 = 1
+                if write(client, &byte, 1) < 0 { return }
+            }
+        }
+        let start = Date()
+        #expect(readByte(client) == 0)
+        #expect(Date().timeIntervalSince(start) < 1.5)
+        writerDone.wait()
+        close(client)
+    }
+
     @Test func aCompleteMessageIsAnswered() {
         let (server, client) = socketPair()
         defer { close(client) }

@@ -37,8 +37,8 @@ public final class MessageServer<Service: MessageService>: @unchecked Sendable {
     /// hostile peer waits this long.
     private static var idleTimeout: TimeInterval { 300 }
 
-    /// How long one message may take to arrive once its header has, and
-    /// how long a response may take to write.
+    /// How long one message may take to arrive once its first byte has,
+    /// and how long a response may take to write.
     private static var frameTimeout: TimeInterval { 10 }
 
     private let socketPath: String
@@ -132,37 +132,54 @@ public final class MessageServer<Service: MessageService>: @unchecked Sendable {
     }
 
     /// Serves one connection until the peer hangs up, sends a bad frame, or
-    /// goes quiet. Reads time out after `idleTimeout` between messages and
-    /// after `frameTimeout` inside one. Time spent in the handler, such as
-    /// waiting for an approval, does not count against either.
+    /// goes quiet. The connection may wait `idleTimeout` for the first byte
+    /// of a message. From that byte on, the whole message must arrive
+    /// within `frameTimeout`, and the response must be written within
+    /// `frameTimeout`. Time spent in the handler, such as waiting for an
+    /// approval, counts against neither.
     static func handleConnection(fd: Int32, service: Service,
                                  idleTimeout: TimeInterval, frameTimeout: TimeInterval) {
         let session = service.makeSession(socket: fd)
         defer { close(fd) }
-        setTimeout(fd: fd, option: SO_SNDTIMEO, seconds: frameTimeout)
         while true {
-            setTimeout(fd: fd, option: SO_RCVTIMEO, seconds: idleTimeout)
-            guard let header = readExactly(fd: fd, count: 4) else { return }
-            setTimeout(fd: fd, option: SO_RCVTIMEO, seconds: frameTimeout)
+            guard let first = readExactly(fd: fd, count: 1, deadline: now() + idleTimeout) else { return }
+            let deadline = now() + frameTimeout
+            guard let rest = readExactly(fd: fd, count: 3, deadline: deadline) else { return }
+            let header = first + rest
             let length = header.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian }
             guard length > 0, length <= maxMessageSize else { return }
-            guard let message = readExactly(fd: fd, count: Int(length)) else { return }
+            guard let message = readExactly(fd: fd, count: Int(length), deadline: deadline) else { return }
 
             let response = awaitBlocking { await service.handle(message: message, session: session) }
-            guard writeFully(fd: fd, data: SSHWire.lengthPrefixed(response)) else { return }
+            guard writeFully(fd: fd, data: SSHWire.lengthPrefixed(response),
+                             deadline: now() + frameTimeout) else { return }
         }
     }
 
-    private static func setTimeout(fd: Int32, option: Int32, seconds: TimeInterval) {
-        let whole = seconds.rounded(.down)
-        var limit = timeval(tv_sec: Int(whole), tv_usec: Int32((seconds - whole) * 1_000_000))
-        setsockopt(fd, SOL_SOCKET, option, &limit, socklen_t(MemoryLayout<timeval>.size))
+    /// Seconds on the monotonic clock.
+    private static func now() -> TimeInterval {
+        TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1_000_000_000
     }
 
-    private static func readExactly(fd: Int32, count: Int) -> Data? {
+    /// Limits the next blocking read or write to the time left before
+    /// `deadline`. Returns false once the deadline has passed. A zero
+    /// timeval means no limit at all, so the shortest limit set is one
+    /// millisecond.
+    private static func limit(fd: Int32, option: Int32, deadline: TimeInterval) -> Bool {
+        let remaining = deadline - now()
+        guard remaining > 0 else { return false }
+        let seconds = max(remaining, 0.001)
+        let whole = seconds.rounded(.down)
+        var value = timeval(tv_sec: Int(whole), tv_usec: Int32((seconds - whole) * 1_000_000))
+        setsockopt(fd, SOL_SOCKET, option, &value, socklen_t(MemoryLayout<timeval>.size))
+        return true
+    }
+
+    private static func readExactly(fd: Int32, count: Int, deadline: TimeInterval) -> Data? {
         var buffer = [UInt8](repeating: 0, count: count)
         var total = 0
         while total < count {
+            guard limit(fd: fd, option: SO_RCVTIMEO, deadline: deadline) else { return nil }
             let n = buffer.withUnsafeMutableBytes { raw in
                 read(fd, raw.baseAddress!.advanced(by: total), count - total)
             }
@@ -176,10 +193,11 @@ public final class MessageServer<Service: MessageService>: @unchecked Sendable {
         return Data(buffer)
     }
 
-    private static func writeFully(fd: Int32, data: Data) -> Bool {
+    private static func writeFully(fd: Int32, data: Data, deadline: TimeInterval) -> Bool {
         let remaining = [UInt8](data)
         var offset = 0
         while offset < remaining.count {
+            guard limit(fd: fd, option: SO_SNDTIMEO, deadline: deadline) else { return false }
             let n = remaining.withUnsafeBytes { raw in
                 write(fd, raw.baseAddress!.advanced(by: offset), remaining.count - offset)
             }
