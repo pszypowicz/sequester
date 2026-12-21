@@ -206,6 +206,11 @@ public enum EnclaveProfileStore {
 
         let recipient = try P256.KeyAgreement.PublicKey(x963Representation: stored.metadata.publicKey)
         let sealed = try sealChecked(values, to: recipient)
+        // Windows close both before and after the write. Before, so no
+        // request can reuse one to read the new values. After, so a read of
+        // the old values that finishes meanwhile cannot leave one open.
+        AuthorizationWindows.shared.invalidate(prefix: AuthorizationScope.profilePrefix(name))
+        SecretsGraceWindows.shared.revoke(profile: name)
         let metadata = try ProfileStorage.replace(name: name, expected: stored.value, sealed: sealed,
                                                   variables: values.keys.sorted())
         AuthorizationWindows.shared.invalidate(prefix: AuthorizationScope.profilePrefix(name))
