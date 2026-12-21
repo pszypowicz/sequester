@@ -250,7 +250,8 @@ public struct SecretsBroker: Sendable {
             if existing != nil {
                 let metadata = try EnclaveProfileStore.updateValues(
                     name: name, setting: values,
-                    reason: "update secrets profile \"\(name)\", requested by \(session.requesterLabel)"
+                    reason: "update secrets profile \"\(name)\", requested by \(session.requesterLabel)",
+                    approved: existing
                 )
                 notifier?.changed(profile: name, change: .updated, requester: session.requesterLabel)
                 return SecretsResponse(ok: true, created: false, variables: metadata.variableNames)

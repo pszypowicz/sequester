@@ -145,12 +145,16 @@ public enum EnclaveProfileStore {
         )
         let plaintext = try ProfileCipher.open(stored.value.sealed, with: key)
         let values = try ProfileCipher.decodeValues(plaintext)
-        if let scope {
-            AuthorizationWindows.shared.remember(scope: scope, context: context,
-                                                 seconds: stored.metadata.rememberSeconds)
-        }
+        // Windows open under the storage lock, and only while the item is
+        // still the revision that was read. A change that lands meanwhile
+        // invalidates windows after it writes, so it cannot be outlived by
+        // a window this read opens.
         _ = try? ProfileStorage.mutate(name: name) { current in
             guard current.matchesApproval(stored.metadata) else { return false }
+            if let scope {
+                AuthorizationWindows.shared.remember(scope: scope, context: context,
+                                                     seconds: current.rememberSeconds)
+            }
             if grantGrace && !AuthorizationWindows.screenIsLocked() {
                 SecretsGraceWindows.shared.grant(profile: name, seconds: current.rememberSeconds)
             }
@@ -183,9 +187,13 @@ public enum EnclaveProfileStore {
     /// uses the cached public key.
     @discardableResult
     public static func updateValues(name: String, setting: [String: String],
-                                    removing: Set<String> = [], reason: String) throws -> ProfileMetadata {
+                                    removing: Set<String> = [], reason: String,
+                                    approved: ProfileMetadata? = nil) throws -> ProfileMetadata {
         try validate(values: setting)
         let stored = try ProfileStorage.load(name: name)
+        if let approved, !stored.metadata.matchesApproval(approved) {
+            throw KeychainError.status(errSecInvalidItemRef)
+        }
         let context = LAContext()
         context.localizedReason = reason
         let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(
@@ -193,7 +201,6 @@ public enum EnclaveProfileStore {
             authenticationContext: context
         )
         var values = try ProfileCipher.decodeValues(try ProfileCipher.open(stored.value.sealed, with: key))
-        AuthorizationWindows.shared.invalidate(prefix: AuthorizationScope.profilePrefix(name))
         for (variable, value) in setting { values[variable] = value }
         for variable in removing { values.removeValue(forKey: variable) }
 
@@ -201,6 +208,7 @@ public enum EnclaveProfileStore {
         let sealed = try sealChecked(values, to: recipient)
         let metadata = try ProfileStorage.replace(name: name, expected: stored.value, sealed: sealed,
                                                   variables: values.keys.sorted())
+        AuthorizationWindows.shared.invalidate(prefix: AuthorizationScope.profilePrefix(name))
         SecretsGraceWindows.shared.revoke(profile: name)
         Log.secrets.log("Updated values of profile \(name, privacy: .public), now \(values.count, privacy: .public) variables")
         return metadata
