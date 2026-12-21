@@ -24,7 +24,7 @@ Early proof of concept. Working today:
 brew install pszypowicz/tap/sequester
 ```
 
-Or download the notarized `Sequester.dmg` from the [latest release](https://github.com/pszypowicz/sequester/releases/latest) and drag Sequester into Applications. Requires macOS 26 or later.
+Or download the notarized `Sequester.dmg` from the [latest release](https://github.com/pszypowicz/sequester/releases/latest) and drag Sequester into Applications. Requires macOS 27 or later.
 
 ## Keys
 
@@ -135,7 +135,7 @@ On Claude Code older than 2.1.275, add the marketplace first with `claude plugin
 
 ## Building
 
-Requires macOS 26 or later, the Xcode 26 command line tools, and a Developer ID certificate.
+Requires macOS 27 or later, the Xcode 27.3 command line tools, and a Developer ID certificate.
 
 ```
 make build      # signed bundle in .build/Sequester.app
