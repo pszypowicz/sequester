@@ -363,6 +363,19 @@ public struct Agent: Sendable {
             isForwarding: forwardingByte != 0,
             sessionID: sessionID
         )
+        // The ordering rules ssh-agent enforces. A connection bound for
+        // authentication is complete, so any later bind on it is refused.
+        // A session identifier binds once: repeating the same binding is a
+        // no-op, and binding it to another host key or direction is refused.
+        if let last = session.bindings.last, !last.isForwarding {
+            Log.agent.log("Rejected session-bind after an authentication binding, requester \(session.provenance.displayName, privacy: .public)")
+            return Response.failure
+        }
+        if let earlier = session.bindings.first(where: { $0.sessionID == sessionID }) {
+            if earlier == binding { return Response.success }
+            Log.agent.log("Rejected session-bind reusing a session identifier for \(fingerprint, privacy: .public), requester \(session.provenance.displayName, privacy: .public)")
+            return Response.failure
+        }
         session.bindings.append(binding)
         Log.agent.log("Session bound to \(binding.hostKeyFingerprint, privacy: .public) (\(binding.hostKeyAlgorithm, privacy: .public)), forwarding \(binding.isForwarding, privacy: .public), requester \(session.provenance.displayName, privacy: .public)")
         return Response.success

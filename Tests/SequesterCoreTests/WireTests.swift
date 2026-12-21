@@ -201,6 +201,44 @@ import CryptoKit
         #expect(session.bindings.isEmpty)
     }
 
+    private func bind(_ agent: Agent, _ session: AgentSession, hostKey: Curve25519.Signing.PrivateKey,
+                      sessionID: Data, forwarding: Bool) async throws -> Data {
+        await agent.handle(
+            message: sessionBindMessage(hostKey: hostKey, sessionID: sessionID,
+                                        signature: try hostKey.signature(for: sessionID), forwarding: forwarding),
+            session: session
+        )
+    }
+
+    @Test func bindAfterAnAuthenticationBindIsRejected() async throws {
+        let agent = Agent(approver: DenyAll())
+        let session = makeSession()
+        let github = Curve25519.Signing.PrivateKey()
+        let other = Curve25519.Signing.PrivateKey()
+        #expect(try await bind(agent, session, hostKey: github, sessionID: Data(repeating: 1, count: 32), forwarding: false) == Data([6]))
+        #expect(try await bind(agent, session, hostKey: other, sessionID: Data(repeating: 2, count: 32), forwarding: true) == Data([5]))
+        #expect(session.bindings.count == 1)
+    }
+
+    @Test func rebindingTheSameForwardingSessionIsANoOp() async throws {
+        let agent = Agent(approver: DenyAll())
+        let session = makeSession()
+        let vm1 = Curve25519.Signing.PrivateKey()
+        let sessionID = Data(repeating: 3, count: 32)
+        #expect(try await bind(agent, session, hostKey: vm1, sessionID: sessionID, forwarding: true) == Data([6]))
+        #expect(try await bind(agent, session, hostKey: vm1, sessionID: sessionID, forwarding: true) == Data([6]))
+        #expect(session.bindings.count == 1)
+    }
+
+    @Test func aSessionIDBoundToAnotherHostKeyIsRejected() async throws {
+        let agent = Agent(approver: DenyAll())
+        let session = makeSession()
+        let sessionID = Data(repeating: 4, count: 32)
+        #expect(try await bind(agent, session, hostKey: Curve25519.Signing.PrivateKey(), sessionID: sessionID, forwarding: true) == Data([6]))
+        #expect(try await bind(agent, session, hostKey: Curve25519.Signing.PrivateKey(), sessionID: sessionID, forwarding: true) == Data([5]))
+        #expect(session.bindings.count == 1)
+    }
+
     @Test func unsupportedExtensionFails() async {
         let agent = Agent(approver: DenyAll())
         var payload = Data([27])
